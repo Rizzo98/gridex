@@ -561,6 +561,7 @@
       configItem("Generations", config.generations === 0 ? "Until stopped" : String(config.generations)),
       configItem("Move cap", `${config.maxMoves} manoeuvres`),
       configItem("Search depth", `${config.depth} plies`),
+      configItem("Match workers", String(config.workers)),
       configItem("Softmax temperature", String(config.temperature)),
       configItem("Mutation rate", String(config.mutationRate)),
       configItem("Mutation sigma", String(config.mutationSigma)),

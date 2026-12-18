@@ -32,6 +32,7 @@ import {
 } from "../dev/ai-training/ga.ts";
 import type { FitnessStats } from "../dev/ai-training/ga.ts";
 import { playMatch } from "../dev/ai-training/match.ts";
+import { MatchWorkerPool } from "../dev/ai-training/pool.ts";
 import { TrainingRun } from "../dev/ai-training/training.ts";
 import type { TrainingConfig } from "../dev/ai-training/training.ts";
 
@@ -198,6 +199,31 @@ test("training matches respect the move cap and are deterministic at temperature
   assert.deepEqual(second.material, first.material);
 });
 
+test("match worker pool reproduces direct playMatch results", async () => {
+  const seed = 20_260_218;
+  const options = {
+    topWeights: AI_CONFIG.weights,
+    bottomWeights: AI_CONFIG.weights,
+    depth: 1,
+    temperature: 0,
+    maxMoves: 2,
+    adjudicate: "material" as const,
+  };
+  const direct = playMatch({ ...options, rng: mulberry32(seed) });
+  const pool = new MatchWorkerPool(2);
+  try {
+    const pooled = await pool.run({ ...options, seed });
+    assert.deepEqual(
+      { ...pooled, durationMs: 0 },
+      { ...direct, durationMs: 0 },
+      "a worker must reproduce the in-process game exactly",
+    );
+    assert.ok(pooled.durationMs >= 0);
+  } finally {
+    await pool.close();
+  }
+});
+
 test("a complete mini training run evolves and saves its best weights", async () => {
   const runDir = await mkdtemp(join(tmpdir(), "wargame-ai-training-"));
   const config: TrainingConfig = {
@@ -205,6 +231,7 @@ test("a complete mini training run evolves and saves its best weights", async ()
     replicas: 2,
     generations: 2,
     maxMoves: 4,
+    workers: 2,
     depth: 1,
     temperature: 0,
     mutationRate: 0.25,

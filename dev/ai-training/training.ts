@@ -26,8 +26,8 @@ import {
   seedFromParts,
 } from "./ga.ts";
 import type { FitnessStats, GameOutcome, GeneField, MaterialSummary, Pairing } from "./ga.ts";
-import { playMatch } from "./match.ts";
-import type { AdjudicationMode, MatchTermination } from "./match.ts";
+import type { AdjudicationMode, MatchResult, MatchTermination } from "./match.ts";
+import { MatchWorkerPool } from "./pool.ts";
 
 export const HISTORY_LIMIT = 300;
 export const RECENT_GAME_LIMIT = 60;
@@ -43,6 +43,8 @@ export interface TrainingConfig {
   /** 0 runs forever. */
   generations: number;
   maxMoves: number;
+  /** Number of match worker threads used to play tournament games (at least 1). */
+  workers: number;
   /**
    * Fixed search depth in manoeuvres (plies). Should cover at least one full
    * round — 2 turns × 2 manoeuvres = 4 plies — so reachable end-of-round zone
@@ -221,10 +223,6 @@ function formatSigned(value: number): string {
   return value > 0 ? `+${value}` : `${value}`;
 }
 
-function waitForTurn(): Promise<void> {
-  return new Promise((resolve) => setTimeout(resolve, 0));
-}
-
 /**
  * One evolutionary training run: build an initial population, play a full
  * round-robin tournament (N color-balanced replicas per pairing), rank by
@@ -259,12 +257,16 @@ export class TrainingRun {
   onLog: ((line: string) => void) | undefined;
 
   private started = false;
+  private pool: MatchWorkerPool | null = null;
   private generationDraws = 0;
   private generationAdjudicated = 0;
   private generationEliminations = 0;
 
   constructor(options: TrainingRunOptions) {
     this.config = { ...options.config };
+    if (!Number.isInteger(this.config.workers) || this.config.workers < 1) {
+      throw new Error("TrainingRun requires at least one match worker thread.");
+    }
     this.runId = options.runId;
     this.runDir = options.runDir;
     this.startedAt = Date.now();
@@ -296,6 +298,9 @@ export class TrainingRun {
       this.finishedAt = Date.now();
       this.onLog?.(caught instanceof Error ? (caught.stack ?? caught.message) : this.error);
       this.onUpdate?.();
+    } finally {
+      await this.pool?.close();
+      this.pool = null;
     }
   }
 
@@ -359,6 +364,8 @@ export class TrainingRun {
     this.phase = "playing";
     this.onUpdate?.();
 
+    const pool = (this.pool ??= new MatchWorkerPool(this.config.workers));
+    const matches: Promise<void>[] = [];
     for (const pairing of this.pairings) {
       const genomeA = this.population[pairing.a];
       const genomeB = this.population[pairing.b];
@@ -366,85 +373,105 @@ export class TrainingRun {
 
       for (let replica = 0; replica < this.config.replicas; replica += 1) {
         const aBottom = aPlaysBottom(pairing.index, replica);
-        const bottom = aBottom ? genomeA : genomeB;
-        const top = aBottom ? genomeB : genomeA;
-        const rng = mulberry32(
-          seedFromParts(this.config.seed, "game", this.generation, pairing.index, replica),
+        matches.push(
+          this.playTournamentGame(pool, pairing, replica, genomeA, genomeB, aBottom),
         );
-        const result = playMatch({
-          topWeights: top.weights,
-          bottomWeights: bottom.weights,
-          rng,
-          depth: this.config.depth,
-          temperature: this.config.temperature,
-          maxMoves: this.config.maxMoves,
-          adjudicate: this.config.adjudicate,
-        });
-
-        const outcome: GameOutcome =
-          result.winner === null
-            ? "draw"
-            : result.winner === "bottom"
-              ? aBottom
-                ? "a"
-                : "b"
-              : aBottom
-                ? "b"
-                : "a";
-        applyGameResult(genomeA.stats, genomeB.stats, outcome);
-
-        this.totalGamesPlayed += 1;
-        this.gamesCompleted += 1;
-        this.totals.gamesPlayed += 1;
-
-        if (result.winner === null) {
-          this.generationDraws += 1;
-          this.totals.draws += 1;
-        } else {
-          if (result.winner === "top") this.totals.topWins += 1;
-          else this.totals.bottomWins += 1;
-          if (result.termination === "adjudicated") {
-            this.generationAdjudicated += 1;
-            this.totals.adjudicated += 1;
-          } else if (result.termination === "elimination") {
-            this.generationEliminations += 1;
-            this.totals.eliminations += 1;
-          }
-        }
-
-        const pointsBottom =
-          result.winner === "bottom" ? 1 : result.winner === "top" ? -1 : 0;
-        const winner =
-          result.winner === "bottom" ? bottom : result.winner === "top" ? top : null;
-        const record: GameRecord = {
-          game: this.totalGamesPlayed,
-          generation: this.generation,
-          pairingIndex: pairing.index,
-          replicaIndex: replica,
-          bottomId: bottom.id,
-          bottomLabel: bottom.label,
-          topId: top.id,
-          topLabel: top.label,
-          winnerId: winner?.id ?? null,
-          winnerLabel: winner?.label ?? null,
-          winnerSide: result.winner,
-          pointsBottom,
-          pointsTop: -pointsBottom,
-          plies: result.plies,
-          termination: result.termination,
-          material: result.material,
-          scores: result.scores,
-          durationMs: Math.round(result.durationMs * 10) / 10,
-        };
-        this.recentGames.unshift(record);
-        if (this.recentGames.length > RECENT_GAME_LIMIT) {
-          this.recentGames.length = RECENT_GAME_LIMIT;
-        }
-
-        this.onUpdate?.();
-        await waitForTurn();
       }
     }
+    await Promise.all(matches);
+  }
+
+  private async playTournamentGame(
+    pool: MatchWorkerPool,
+    pairing: Pairing,
+    replica: number,
+    genomeA: Individual,
+    genomeB: Individual,
+    aBottom: boolean,
+  ): Promise<void> {
+    const bottom = aBottom ? genomeA : genomeB;
+    const top = aBottom ? genomeB : genomeA;
+    const result = await pool.run({
+      topWeights: top.weights,
+      bottomWeights: bottom.weights,
+      seed: seedFromParts(this.config.seed, "game", this.generation, pairing.index, replica),
+      depth: this.config.depth,
+      temperature: this.config.temperature,
+      maxMoves: this.config.maxMoves,
+      adjudicate: this.config.adjudicate,
+    });
+    this.recordTournamentGame(pairing, replica, genomeA, genomeB, bottom, top, aBottom, result);
+  }
+
+  private recordTournamentGame(
+    pairing: Pairing,
+    replica: number,
+    genomeA: Individual,
+    genomeB: Individual,
+    bottom: Individual,
+    top: Individual,
+    aBottom: boolean,
+    result: MatchResult,
+  ): void {
+    const outcome: GameOutcome =
+      result.winner === null
+        ? "draw"
+        : result.winner === "bottom"
+          ? aBottom
+            ? "a"
+            : "b"
+          : aBottom
+            ? "b"
+            : "a";
+    applyGameResult(genomeA.stats, genomeB.stats, outcome);
+
+    this.totalGamesPlayed += 1;
+    this.gamesCompleted += 1;
+    this.totals.gamesPlayed += 1;
+
+    if (result.winner === null) {
+      this.generationDraws += 1;
+      this.totals.draws += 1;
+    } else {
+      if (result.winner === "top") this.totals.topWins += 1;
+      else this.totals.bottomWins += 1;
+      if (result.termination === "adjudicated") {
+        this.generationAdjudicated += 1;
+        this.totals.adjudicated += 1;
+      } else if (result.termination === "elimination") {
+        this.generationEliminations += 1;
+        this.totals.eliminations += 1;
+      }
+    }
+
+    const pointsBottom = result.winner === "bottom" ? 1 : result.winner === "top" ? -1 : 0;
+    const winner = result.winner === "bottom" ? bottom : result.winner === "top" ? top : null;
+    const record: GameRecord = {
+      game: this.totalGamesPlayed,
+      generation: this.generation,
+      pairingIndex: pairing.index,
+      replicaIndex: replica,
+      bottomId: bottom.id,
+      bottomLabel: bottom.label,
+      topId: top.id,
+      topLabel: top.label,
+      winnerId: winner?.id ?? null,
+      winnerLabel: winner?.label ?? null,
+      winnerSide: result.winner,
+      pointsBottom,
+      pointsTop: -pointsBottom,
+      plies: result.plies,
+      termination: result.termination,
+      material: result.material,
+      scores: result.scores,
+      durationMs: Math.round(result.durationMs * 10) / 10,
+    };
+    this.recentGames.unshift(record);
+    if (this.recentGames.length > RECENT_GAME_LIMIT) {
+      this.recentGames.length = RECENT_GAME_LIMIT;
+    }
+
+    this.onUpdate?.();
   }
 
   private async saveConfig(): Promise<void> {

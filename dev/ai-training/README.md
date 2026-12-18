@@ -16,13 +16,14 @@ This uses the repository's Node 22.18+ requirement for native TypeScript executi
 
 The launcher starts a local training run, opens the dashboard in the default browser (normally at <http://127.0.0.1:4317/>), and prints the same URL in the terminal. Stop the process with `Ctrl+C`. Training completion does not close the server, so the final dashboard stays available until you stop it.
 
-The default run is 8 genomes, 2 replicas of every pairing, 20 generations, a 50-manoeuvre match cap, fixed search depth 4 (one full round: two turns of two manoeuvres, enough to see end-of-round zone scoring), and fixed softmax temperature 1.
+The default run is 8 genomes, 2 replicas of every pairing, 20 generations, a 50-manoeuvre match cap, fixed search depth 4 (one full round: two turns of two manoeuvres, enough to see end-of-round zone scoring), and fixed softmax temperature 1. Matches run on a pool of worker threads sized to the available CPU threads by default, which keeps the dashboard responsive and uses multiple cores.
 
 Pass any option through the script:
 
 ```bash
 ./dev/ai-training/run.sh --population 10 --replicas 4 --generations 0 --seed my-run
 npm run train:ai -- --port 4400 --depth 4 --no-open
+node dev/ai-training/server.ts --workers 6 --no-open
 ```
 
 `--generations 0` runs until you stop it. `--no-open` is useful on a headless machine: open the printed URL yourself.
@@ -92,7 +93,7 @@ The dashboard is read-only and updates from the running trainer over Server-Sent
 - **Current tournament** standings with rank, origin, fitness and W/L/D, updating as each game finishes.
 - **Recent matches** with both players, the sides they played, result, move count, finish reason, duration and, for capped games, the final material.
 - **Generation history** with best/median, elimination/cap/draw counts and generation time. Generations marked with a star set a new all-time best.
-- **Run configuration** including seed and output folder.
+- **Run configuration** including seed, output folder and match worker count.
 
 The header shows the live connection state, run status, run id and generation. On completion the page stays connected with the final results. The page reconnects automatically and receives a fresh snapshot if the browser is refreshed.
 
@@ -111,6 +112,7 @@ Usage: ./dev/ai-training/run.sh [options]
   --population <n>         Genomes per generation (default: 8)
   --replicas <n>           Games per pairing (default: 2)
   --generations <n>        Generations to run; 0 runs forever (default: 20)
+  --workers <n>            Match worker threads (default: available CPU threads)
   --depth <plies>          Fixed search depth, at least 4 = one full round (default: 4)
   --max-moves <plies>      Match cap in individual manoeuvres (default: 50)
   --temperature <points>   Fixed softmax temperature for every match (default: 1)
@@ -146,14 +148,17 @@ Copy the `weights` object from `best.json` into `AI_CONFIG.weights` in `src/conf
 | `run.sh` | Convenience launcher for the server with `--open`. |
 | `server.ts` | CLI parsing, local HTTP server, SSE stream and browser launch. |
 | `training.ts` | Training loop, round-robin scheduling, elitism/crossover/mutation, snapshots and result persistence. |
+| `pool.ts`, `worker.ts` | Fixed-size worker-thread pool and the per-match worker entry point. |
 | `ga.ts` | Genome fields, decoding, PRNG helpers, mutation/crossover, pairings, fitness stats and material adjudication. |
 | `match.ts` | One capped AI-versus-AI match using the real engine and search. |
 | `dashboard.html`, `dashboard.css`, `dashboard.js` | Zero-dependency live dashboard. |
 
 ## Performance and reproducibility
 
-Runs are single-process and sequential, using one CPU core. Search is synchronous, so the HTTP server handles requests and broadcasts snapshots between matches. Each generation time is shown in the dashboard and terminal. Raising population, replicas or depth, or keeping the 50-move cap, multiplies the cost; lowering depth is the easiest speed/strength trade-off.
+Self-play matches are distributed over a fixed pool of Node worker threads (`--workers`, default: available CPU threads). Each worker runs one complete match at a time; the main thread only schedules games, aggregates results and serves the dashboard. This keeps the dashboard responsive during long depth-4 searches and uses multiple CPU cores. Raising `--workers` beyond the number of CPU threads or beyond the number of games available in the current tournament adds no throughput. A single move's alpha-beta search is still single-threaded: parallelism is across independent games, not inside one move.
+
+Every game is seeded from the run seed, generation, pairing and replica, so changing `--workers` does not change tournament outcomes or evolution; only completion order in the recent-matches list and wall-clock durations differ. Each generation time is shown in the dashboard and terminal. Raising population, replicas or depth, or keeping the 50-move cap, multiplies the cost; lowering depth is the easiest speed/strength trade-off.
 
 Randomness is seeded: game sampling derives a seed from the run seed, generation, pairing and replica; evolution uses a separate derived seed per generation. The same settings and seed reproduce the same tournament and offspring on the same Node version.
 
-`npm test` covers the new logic with `tests/ai-training.test.ts`: genome round-trips, mutation/crossover bounds, pairing and color balance, fitness accounting, material adjudication, capped-match behavior and a complete mini training run. `npm run typecheck` includes `dev/**/*.ts`.
+`npm test` covers the new logic with `tests/ai-training.test.ts`: genome round-trips, mutation/crossover bounds, pairing and color balance, fitness accounting, material adjudication, capped-match behavior, worker-pool parity with in-process matches and a complete mini training run on two workers. `npm run typecheck` includes `dev/**/*.ts`.

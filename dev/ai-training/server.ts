@@ -3,6 +3,7 @@ import { randomBytes } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import type { IncomingMessage, Server, ServerResponse } from "node:http";
+import { availableParallelism } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { AdjudicationMode } from "./match.ts";
@@ -39,6 +40,7 @@ interface CliState {
   replicas: number;
   generations: number;
   maxMoves: number;
+  workers: number;
   depth: number;
   temperature: number;
   mutationRate: number;
@@ -67,6 +69,7 @@ const USAGE = [
   "  --population <n>         Genomes per generation (default: 8)",
   "  --replicas <n>           Games per pairing (default: 2; even gives perfect color balance)",
   "  --generations <n>        Generations to run; 0 runs forever (default: 20)",
+  "  --workers <n>            Match worker threads (default: available CPU threads)",
   "  --depth <plies>          Fixed search depth, at least 4 = one full round (default: 4)",
   "  --max-moves <plies>      Match cap in individual manoeuvres (default: 50)",
   "  --temperature <points>   Fixed softmax temperature used in every match (default: 1)",
@@ -106,6 +109,7 @@ function parseCli(argv: string[]): CliOptions | null {
     replicas: 2,
     generations: 20,
     maxMoves: 50,
+    workers: Math.max(1, availableParallelism()),
     depth: 4,
     temperature: 1,
     mutationRate: 0.2,
@@ -171,6 +175,9 @@ function parseCli(argv: string[]): CliOptions | null {
       case "--max-moves":
         state.maxMoves = parseInteger(flag, valueFor(flag));
         break;
+      case "--workers":
+        state.workers = parseInteger(flag, valueFor(flag));
+        break;
       case "--temperature":
         state.temperature = parseNumber(flag, valueFor(flag));
         break;
@@ -209,6 +216,7 @@ function parseCli(argv: string[]): CliOptions | null {
   if (state.replicas < 1) throw new Error("--replicas must be at least 1.");
   if (state.generations < 0) throw new Error("--generations must be 0 or more.");
   if (state.maxMoves < 1) throw new Error("--max-moves must be at least 1.");
+  if (state.workers < 1) throw new Error("--workers must be at least 1.");
   if (state.depth < 4) {
     throw new Error("--depth must be at least 4 (one full round: 2 turns, 4 manoeuvres).");
   }
@@ -237,6 +245,7 @@ function parseCli(argv: string[]): CliOptions | null {
       replicas: state.replicas,
       generations: state.generations,
       maxMoves: state.maxMoves,
+      workers: state.workers,
       depth: state.depth,
       temperature: state.temperature,
       mutationRate: state.mutationRate,
@@ -505,6 +514,7 @@ async function main(): Promise<void> {
   console.log(
     `  Matches    ${config.maxMoves}-move cap · depth ${config.depth} · softmax T=${config.temperature} · ${config.adjudicate} adjudication`,
   );
+  console.log(`  Parallelism ${config.workers} match worker thread${config.workers === 1 ? "" : "s"}`);
   console.log(
     `  Evolution  mutation ${config.mutationRate} rate / ${config.mutationSigma} sigma · crossover ${config.crossoverRate} · ${config.eliteCount} elites · seed ${config.seed}`,
   );

@@ -61,7 +61,7 @@ test("invalid codes are rejected", () => {
 });
 
 test("match peer IDs and invite URLs are built consistently", () => {
-  assert.equal(matchPeerId("k7m-2qx"), "wargame-v1-K7M2QX");
+  assert.equal(matchPeerId("k7m-2qx"), "wargame-v3-K7M2QX");
   const invite = buildInviteUrl("https://example.github.io/WarGame/?foo=bar#rules", "k7m2qx");
   const url = new URL(invite);
   assert.equal(url.origin, "https://example.github.io");
@@ -190,6 +190,14 @@ test("isGameState accepts the engine's initial state and rejects broken snapshot
   assert.equal(isGameState({ ...base, changedPawnIds: [4] }), false);
   assert.equal(isGameState({ ...base, pawns: [{ ...base.pawns[0]!, charges: Number.NaN }] }), false);
   assert.equal(isGameState({ ...base, pawns: [{ ...base.pawns[0]!, owner: "nobody" }] }), false);
+  assert.equal(isGameState({ ...base, scores: { top: 0, bottom: 0 } }), true);
+  assert.equal(isGameState({ ...base, scores: { top: -1, bottom: 0 } }), false);
+  assert.equal(isGameState({ ...base, scores: { top: 1.5, bottom: 0 } }), false);
+  assert.equal(isGameState({ ...base, round: 0 }), false);
+  assert.equal(isGameState({ ...base, round: 2 }), true);
+  assert.equal(isGameState({ ...base, zoneBonuses: new Array(9).fill(0) }), true);
+  assert.equal(isGameState({ ...base, zoneBonuses: [-1] }), false);
+  assert.equal(isGameState({ ...base, zoneBonuses: "no" }), false);
 
   const handToken = structuredClone(base.tokens[0]!);
   assert.equal(handToken.location, "hand");
@@ -201,6 +209,9 @@ test("isGameState accepts the engine's initial state and rejects broken snapshot
   assert.equal(isGameState({ ...base, tokens: [boardToken] }), true);
   boardToken.col = null as never;
   assert.equal(isGameState({ ...base, tokens: [boardToken] }), false);
+
+  const retiredToken = { ...structuredClone(base.tokens[0]!), type: "movement" };
+  assert.equal(isGameState({ ...base, tokens: [retiredToken] }), false);
 });
 
 test("parseHostMessage validates welcome snapshots", () => {
@@ -287,6 +298,59 @@ test("parseHostMessage validates state effects", () => {
   );
   assert.equal(
     parseHostMessage({ t: "state", state, canUndo: false, effect: { kind: "teleport" } }),
+    null,
+  );
+
+  const scoringEvent = {
+    type: "roundScored",
+    round: 1,
+    awards: [
+      {
+        zoneIndex: 4,
+        zoneRow: 1,
+        zoneCol: 1,
+        winner: "bottom",
+        points: 3,
+        topCharges: 1,
+        bottomCharges: 4,
+      },
+    ],
+    scoresBefore: { top: 0, bottom: 0 },
+    scoresAfter: { top: 0, bottom: 3 },
+  };
+  assert.equal(
+    parseHostMessage({
+      t: "state",
+      state,
+      canUndo: false,
+      effect: { kind: "action", events: [scoringEvent], combat: null },
+    })?.t,
+    "state",
+  );
+  assert.equal(
+    parseHostMessage({
+      t: "state",
+      state,
+      canUndo: false,
+      effect: {
+        kind: "action",
+        events: [{ ...scoringEvent, scoresAfter: { top: -1, bottom: 3 } }],
+        combat: null,
+      },
+    }),
+    null,
+  );
+  assert.equal(
+    parseHostMessage({
+      t: "state",
+      state,
+      canUndo: false,
+      effect: {
+        kind: "action",
+        events: [{ ...scoringEvent, awards: [{ ...scoringEvent.awards[0], winner: "nobody" }] }],
+        combat: null,
+      },
+    }),
     null,
   );
 

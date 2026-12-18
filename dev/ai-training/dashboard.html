@@ -1,0 +1,200 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="color-scheme" content="dark" />
+    <meta name="theme-color" content="#0a101c" />
+    <meta name="description" content="Live dashboard for WarGame AI evaluation-weight training." />
+    <title>WarGame AI training</title>
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="stylesheet" href="/assets/fonts/space-grotesk.css" />
+    <link rel="stylesheet" href="/dashboard.css" />
+    <script src="/dashboard.js" defer></script>
+  </head>
+  <body>
+    <div class="shell">
+      <header class="topbar">
+        <div class="brand">
+          <span class="kicker">WarGame / dev tool</span>
+          <h1>AI training lab</h1>
+          <p class="brand-sub">Genetic search over the computer opponent's evaluation weights.</p>
+        </div>
+        <div class="run-status">
+          <div class="connection" id="connection" data-state="connecting">
+            <span class="connection-dot" aria-hidden="true"></span>
+            <span id="connectionLabel">Connecting…</span>
+          </div>
+          <div class="status-row">
+            <span class="status-pill" id="statusPill" data-status="running">Starting</span>
+            <span class="run-id" id="runId" title="">—</span>
+          </div>
+          <div class="run-meta" id="runMeta">—</div>
+        </div>
+      </header>
+
+      <div class="banner banner-error" id="errorBanner" role="alert" hidden>
+        <strong>Training error.</strong>
+        <span id="errorText"></span>
+      </div>
+      <div class="banner banner-success" id="completeBanner" role="status" hidden>
+        <strong>Training complete.</strong>
+        <span id="completeText"></span>
+      </div>
+
+      <main>
+        <section class="stats-grid" aria-label="Run summary">
+          <article class="stat-card">
+            <span class="stat-label">Generation</span>
+            <strong class="stat-value" id="statGeneration">—</strong>
+            <div class="stat-sub" id="statGenerationSub">—</div>
+            <div class="progress"><span id="statGenerationBar"></span></div>
+          </article>
+          <article class="stat-card">
+            <span class="stat-label">Current tournament</span>
+            <strong class="stat-value" id="statTournament">—</strong>
+            <div class="stat-sub" id="statTournamentSub">—</div>
+            <div class="progress"><span id="statTournamentBar"></span></div>
+          </article>
+          <article class="stat-card">
+            <span class="stat-label">Current leader</span>
+            <strong class="stat-value" id="statLeader">—</strong>
+            <div class="stat-sub" id="statLeaderSub">—</div>
+          </article>
+          <article class="stat-card">
+            <span class="stat-label">All-time best</span>
+            <strong class="stat-value" id="statBest">—</strong>
+            <div class="stat-sub" id="statBestSub">—</div>
+          </article>
+          <article class="stat-card">
+            <span class="stat-label">Games played</span>
+            <strong class="stat-value" id="statGames">—</strong>
+            <div class="stat-sub" id="statGamesSub">—</div>
+          </article>
+        </section>
+
+        <div class="grid two-one">
+          <section class="panel chart-panel">
+            <header class="panel-head">
+              <div>
+                <h2>Fitness by generation</h2>
+                <p class="panel-sub">Tournament points: +1 win · −1 loss · 0 draw</p>
+              </div>
+              <div class="legend" aria-label="Chart legend">
+                <span class="legend-item"><span class="legend-dot best" aria-hidden="true"></span>Best</span>
+                <span class="legend-item"><span class="legend-dot median" aria-hidden="true"></span>Median</span>
+              </div>
+            </header>
+            <div class="chart-wrap" id="chartWrap">
+              <svg id="fitnessChart" viewBox="0 0 760 280" role="img" aria-label="Best and median fitness by generation"></svg>
+              <div class="chart-empty" id="chartEmpty">Complete a generation to see the fitness chart.</div>
+            </div>
+            <p class="panel-note" id="chartNote">Fitness is relative to the other genomes in the same tournament.</p>
+          </section>
+
+          <section class="panel best-panel">
+            <header class="panel-head">
+              <div>
+                <h2>Best parameters</h2>
+                <p class="panel-sub" id="bestMeta">Waiting for the first completed tournament.</p>
+              </div>
+              <span class="tag" id="bestGenerationTag" hidden></span>
+            </header>
+            <div class="weights" id="bestWeights">
+              <div class="empty-state">No completed tournament yet.</div>
+            </div>
+            <div class="best-actions">
+              <button class="btn" id="copyBestBtn" type="button" disabled>Copy weights JSON</button>
+              <button class="btn btn-ghost" id="downloadBestBtn" type="button" disabled>Download best JSON</button>
+            </div>
+            <p class="panel-note" id="bestNote"></p>
+          </section>
+        </div>
+
+        <section class="panel standings-panel">
+          <header class="panel-head">
+            <div>
+              <h2>Current tournament</h2>
+              <p class="panel-sub" id="standingsSub">—</p>
+            </div>
+            <div class="mini-progress">
+              <span id="standingsProgressText">—</span>
+              <div class="progress"><span id="standingsProgressBar"></span></div>
+            </div>
+          </header>
+          <div class="table-wrap">
+            <table class="standings-table">
+              <thead>
+                <tr>
+                  <th class="num">#</th>
+                  <th>Individual</th>
+                  <th class="num">Fitness</th>
+                  <th class="num">W</th>
+                  <th class="num">L</th>
+                  <th class="num">D</th>
+                  <th class="num">Games</th>
+                </tr>
+              </thead>
+              <tbody id="standingsBody"></tbody>
+            </table>
+          </div>
+        </section>
+
+        <div class="grid one-one">
+          <section class="panel feed-panel">
+            <header class="panel-head">
+              <div>
+                <h2>Recent matches</h2>
+                <p class="panel-sub">Newest first · Bottom moves first</p>
+              </div>
+              <span class="tag" id="recentCount">0</span>
+            </header>
+            <ol class="feed" id="recentGames"></ol>
+          </section>
+
+          <section class="panel history-panel">
+            <header class="panel-head">
+              <div>
+                <h2>Generations</h2>
+                <p class="panel-sub" id="historySub">—</p>
+              </div>
+            </header>
+            <div class="table-wrap history-wrap">
+              <table class="history-table">
+                <thead>
+                  <tr>
+                    <th class="num">Gen</th>
+                    <th>Best</th>
+                    <th class="num">Median</th>
+                    <th class="num">Elim</th>
+                    <th class="num">Cap</th>
+                    <th class="num">Draw</th>
+                    <th class="num">Time</th>
+                  </tr>
+                </thead>
+                <tbody id="historyBody"></tbody>
+              </table>
+            </div>
+          </section>
+        </div>
+
+        <section class="panel config-panel">
+          <header class="panel-head">
+            <div>
+              <h2>Run configuration</h2>
+              <p class="panel-sub path" id="runDir">—</p>
+            </div>
+          </header>
+          <dl class="config-grid" id="configGrid"></dl>
+          <p class="panel-note">Weights are evolved as multipliers of the default evaluation (0.01–4×). Search depth and temperature stay fixed for every match; the root softmax is sampled with the seeded game RNG.</p>
+        </section>
+      </main>
+
+      <footer class="footer">
+        <span>WarGame AI training · <span id="elapsed">—</span> elapsed</span>
+        <span id="footerUpdated">Waiting for the first update…</span>
+      </footer>
+    </div>
+    <noscript>The live dashboard needs JavaScript enabled.</noscript>
+  </body>
+</html>

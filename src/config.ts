@@ -1,3 +1,4 @@
+import type { EvalWeights } from "./ai.ts";
 import type { GameConfig, PlayerId, TokenType } from "./types.ts";
 
 /**
@@ -30,8 +31,6 @@ const TOP_PLAYER = {
     { row: 0, col: 4, charges: 2 },
   ],
   hand: [
-    "movement",
-    "movement",
     "charge",
     "attack",
     "split",
@@ -54,8 +53,6 @@ const BOTTOM_PLAYER = {
     { row: 5, col: 4, charges: 2 },
   ],
   hand: [
-    "movement",
-    "movement",
     "charge",
     "attack",
     "split",
@@ -73,17 +70,11 @@ export const CONFIG: GameConfig = {
   } satisfies Record<PlayerId, unknown>,
 
   tokens: {
-    movement: {
-      name: "Movement",
-      passive: false,
-      description:
-        "Activate with a pawn in line with the token. That pawn moves along the board line it shares with the token, paying no charge, but stops before the first pawn in each direction. The token is consumed.",
-    },
     charge: {
       name: "Charge",
       passive: false,
       description:
-        "Activate with a pawn in line with the token. That pawn gains 2 charges. The token is consumed.",
+        "Activate with a pawn in line with the token. That pawn gains 2 charges, up to the 6-charge maximum; a pawn already at 6 charges cannot be charged. The token is consumed.",
     },
     empower: {
       name: "Empower",
@@ -107,21 +98,36 @@ export const CONFIG: GameConfig = {
 
   rules: {
     manoeuvresPerTurn: 2,
-    pawnMoveChargeCost: 1,
-    // The brief does not say a pawn dies when it pays its last charge to walk.
-    // Default: a pawn needs at least 2 charges to make a regular step.
-    // Flip to true to let it spend its final charge, move, and be removed.
-    allowLastChargeMove: false,
     chargeTokenGain: 2,
+    // Hard d6 cap on a pawn's own charges. Charge gains clamp to it and a
+    // maxed pawn cannot activate a Charge token. Empower still adds +2 power
+    // in combat, so a maxed empowered pawn fights with power 8.
+    maxPawnCharges: 6,
     empowerBonus: 2,
     splitMinCharges: 2,
-    // A token's effect follows the board line it lines up with:
+    // A split token spawns the new pawn along the board line it lines up with:
     //   ACTION_ROW token    -> pawn's column
     //   ACTION_COLUMN token -> pawn's row
-    // (Movement moves along that line; Split spawns the new pawn along it.)
     // "action-cell" is kept as an alternate rule that reverses the two axes.
-    movementTokenAxis: "aligned",
     splitTokenAxis: "aligned",
+  },
+
+  zones: {
+    // Zones are 2x2 subgrids of the 6x6 board, laid out 3x3.
+    size: 2,
+    // Base points per zone, row-major: values[zoneRow][zoneCol].
+    // Top and bottom rows are 0 by default; raise them to 1 to make all
+    // nine zones worth points.
+    values: [
+      [0, 0, 0],
+      [2, 3, 2],
+      [0, 0, 0],
+    ],
+    // Each pawn destroyed in combat adds +1 to its zone, up to this cap
+    // above the zone's base value. The bonus lasts the whole game.
+    killBonusCap: 5,
+    // First player to reach this score at end-of-round scoring wins.
+    winScore: 20,
   },
 
   theme: {
@@ -146,13 +152,86 @@ export const CONFIG: GameConfig = {
 
   ui: {
     turnBannerMs: 1350,
+    computerMoveHighlightMs: 1200,
     toastMs: 2000,
     combatToastMs: 3400,
     historyLimit: 40,
     maxBoardPx: 460,
+    scoringStartDelayMs: 260,
+    scoringZoneDelayMs: 240,
+    scoringCircleDelayMs: 150,
+    scoringZoneHoldMs: 280,
+    scoringFinishDelayMs: 380,
+    killBonusPopMs: 620,
   },
 };
 
 export function otherPlayer(player: PlayerId): PlayerId {
   return player === "top" ? "bottom" : "top";
 }
+
+// ── Computer opponent (single-player mode) ───────────────────────────────────
+
+/**
+ * Minimax search limits and position-evaluation weights for the computer.
+ * Weights are in "charge points" (one pawn charge = 100). The positional and
+ * token weights are inherited from the previous training run
+ * (2026-12-18T11-36-42-121Z-1396, trained before zones existed) with the
+ * retired movement-token entries removed; the score and zone weights are
+ * hand-picked starting values. Retrain with the current ruleset and at least
+ * one full round of search depth (4 manoeuvres) for weights tuned to zones.
+ * The search limits and sampling temperature remain hand-picked for normal play.
+ */
+export const AI_CONFIG: {
+  label: string;
+  /** Maximum search depth in manoeuvres (plies); one full round is 4 plies. */
+  maxDepth: number;
+  /** Soft thinking-time budget per move in milliseconds. */
+  timeBudgetMs: number;
+  /** Pause before the computer starts thinking, so the turn change is visible. */
+  moveDelayMs: number;
+  /**
+   * Softmax temperature for root move selection, in evaluation points (one
+   * pawn charge = 100). 0 always picks the best move, higher values make the
+   * computer more random, and Infinity picks uniformly among legal moves.
+   * The default is 0 (always pick the best move).
+   */
+  temperature: number;
+  /** Static evaluation weights; fields are documented in src/ai.ts. */
+  weights: EvalWeights;
+} = {
+  label: "Computer",
+  maxDepth: 6,
+  timeBudgetMs: 900,
+  moveDelayMs: 550,
+  temperature: 0,
+  weights: {
+	  "charge": 105.84714318118893,
+	  "pawn": 367.21781352940616,
+	  "advancement": 12.385061662722013,
+	  "centerColumn": 3.8983635799610155,
+	  "score": 500,
+	  "zoneControl": 120,
+	  "zoneCharge": 25,
+	  "empowerPower": 32.36123749343047,
+	  "tokenInHand": {
+	    "charge": 9.093460765687196,
+	    "attack": 85.49410437898582,
+	    "split": 46.99622243370254,
+	    "empower": 24.743805490509654
+	  },
+	  "tokenActive": {
+	    "charge": 88.43386904582574,
+	    "attack": 42.461999841702855,
+	    "split": 120.31600380327085,
+	    "empower": 11.241526156265868
+	  },
+	  "tokenConsumed": {
+	    "charge": 12.059881772150682,
+	    "attack": 5.197287989292909,
+	    "split": 25.117036287822014,
+	    "empower": 3.239087794613595
+	  },
+	  "tokenAligned": 1.3031334542247635
+	},
+};

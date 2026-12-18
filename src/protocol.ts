@@ -13,8 +13,8 @@ import type {
   Winner,
 } from "./types.ts";
 
-export const PROTOCOL_VERSION = 1;
-export const MATCH_PEER_PREFIX = "wargame-v1-";
+export const PROTOCOL_VERSION = 3;
+export const MATCH_PEER_PREFIX = "wargame-v3-";
 export const MATCH_CODE_LENGTH = 6;
 /** Ambiguous characters (0/O, 1/I/L) are left out so codes are easy to read aloud. */
 export const MATCH_CODE_ALPHABET = "ABCDEFGHJKMNPQRSTUVWXYZ23456789";
@@ -134,6 +134,18 @@ function isPlayerId(value: unknown): value is PlayerId {
 
 function isWinner(value: unknown): value is Winner {
   return value === "top" || value === "bottom" || value === "draw";
+}
+
+function isScoreRecord(value: unknown): value is Record<PlayerId, number> {
+  if (!isRecord(value)) return false;
+  return (
+    typeof value.top === "number" &&
+    Number.isSafeInteger(value.top) &&
+    value.top >= 0 &&
+    typeof value.bottom === "number" &&
+    Number.isSafeInteger(value.bottom) &&
+    value.bottom >= 0
+  );
 }
 
 function isTokenType(value: unknown): value is TokenType {
@@ -256,6 +268,16 @@ export function isGameState(value: unknown): value is GameState {
     return false;
   }
   if (value.winner !== null && !isWinner(value.winner)) return false;
+  if (!isScoreRecord(value.scores)) return false;
+  if (!Number.isSafeInteger(value.round) || (value.round as number) < 1) return false;
+  if (
+    !Array.isArray(value.zoneBonuses) ||
+    !value.zoneBonuses.every(
+      (bonus) => typeof bonus === "number" && Number.isSafeInteger(bonus) && bonus >= 0,
+    )
+  ) {
+    return false;
+  }
   if (!Number.isSafeInteger(value.nextPawnNumber) || (value.nextPawnNumber as number) < 1) {
     return false;
   }
@@ -276,6 +298,27 @@ function isGameEvent(value: unknown): value is GameEvent {
     case "turnStarted":
     case "autoPassed":
       return isPlayerId(value.player);
+    case "roundScored": {
+      if (!Number.isSafeInteger(value.round) || (value.round as number) < 1) return false;
+      if (!isScoreRecord(value.scoresBefore) || !isScoreRecord(value.scoresAfter)) return false;
+      if (!Array.isArray(value.awards)) return false;
+      return value.awards.every((award) => {
+        if (!isRecord(award)) return false;
+        return (
+          Number.isSafeInteger(award.zoneIndex) &&
+          (award.zoneIndex as number) >= 0 &&
+          Number.isSafeInteger(award.zoneRow) &&
+          (award.zoneRow as number) >= 0 &&
+          Number.isSafeInteger(award.zoneCol) &&
+          (award.zoneCol as number) >= 0 &&
+          (award.winner === null || isPlayerId(award.winner)) &&
+          isFiniteNumber(award.points) &&
+          award.points >= 0 &&
+          isFiniteNumber(award.topCharges) &&
+          isFiniteNumber(award.bottomCharges)
+        );
+      });
+    }
     case "gameOver":
       return isPlayerId(value.winner);
     case "draw":

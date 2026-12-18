@@ -671,8 +671,6 @@
       { row: 0, col: 4, charges: 2 }
     ],
     hand: [
-      "movement",
-      "movement",
       "charge",
       "attack",
       "split",
@@ -694,8 +692,6 @@
       { row: 5, col: 4, charges: 2 }
     ],
     hand: [
-      "movement",
-      "movement",
       "charge",
       "attack",
       "split",
@@ -711,15 +707,10 @@
       bottom: BOTTOM_PLAYER
     },
     tokens: {
-      movement: {
-        name: "Movement",
-        passive: false,
-        description: "Activate with a pawn in line with the token. That pawn moves along the board line it shares with the token, paying no charge, but stops before the first pawn in each direction. The token is consumed."
-      },
       charge: {
         name: "Charge",
         passive: false,
-        description: "Activate with a pawn in line with the token. That pawn gains 2 charges. The token is consumed."
+        description: "Activate with a pawn in line with the token. That pawn gains 2 charges, up to the 6-charge maximum; a pawn already at 6 charges cannot be charged. The token is consumed."
       },
       empower: {
         name: "Empower",
@@ -739,21 +730,35 @@
     },
     rules: {
       manoeuvresPerTurn: 2,
-      pawnMoveChargeCost: 1,
-      // The brief does not say a pawn dies when it pays its last charge to walk.
-      // Default: a pawn needs at least 2 charges to make a regular step.
-      // Flip to true to let it spend its final charge, move, and be removed.
-      allowLastChargeMove: false,
       chargeTokenGain: 2,
+      // Hard d6 cap on a pawn's own charges. Charge gains clamp to it and a
+      // maxed pawn cannot activate a Charge token. Empower still adds +2 power
+      // in combat, so a maxed empowered pawn fights with power 8.
+      maxPawnCharges: 6,
       empowerBonus: 2,
       splitMinCharges: 2,
-      // A token's effect follows the board line it lines up with:
+      // A split token spawns the new pawn along the board line it lines up with:
       //   ACTION_ROW token    -> pawn's column
       //   ACTION_COLUMN token -> pawn's row
-      // (Movement moves along that line; Split spawns the new pawn along it.)
       // "action-cell" is kept as an alternate rule that reverses the two axes.
-      movementTokenAxis: "aligned",
       splitTokenAxis: "aligned"
+    },
+    zones: {
+      // Zones are 2x2 subgrids of the 6x6 board, laid out 3x3.
+      size: 2,
+      // Base points per zone, row-major: values[zoneRow][zoneCol].
+      // Top and bottom rows are 0 by default; raise them to 1 to make all
+      // nine zones worth points.
+      values: [
+        [0, 0, 0],
+        [2, 3, 2],
+        [0, 0, 0]
+      ],
+      // Each pawn destroyed in combat adds +1 to its zone, up to this cap
+      // above the zone's base value. The bonus lasts the whole game.
+      killBonusCap: 5,
+      // First player to reach this score at end-of-round scoring wins.
+      winScore: 20
     },
     theme: {
       background: "#0a101c",
@@ -776,19 +781,62 @@
     },
     ui: {
       turnBannerMs: 1350,
+      computerMoveHighlightMs: 1200,
       toastMs: 2e3,
       combatToastMs: 3400,
       historyLimit: 40,
-      maxBoardPx: 460
+      maxBoardPx: 460,
+      scoringStartDelayMs: 260,
+      scoringZoneDelayMs: 240,
+      scoringCircleDelayMs: 150,
+      scoringZoneHoldMs: 280,
+      scoringFinishDelayMs: 380,
+      killBonusPopMs: 620
     }
   };
   function otherPlayer(player) {
     return player === "top" ? "bottom" : "top";
   }
+  var AI_CONFIG = {
+    label: "Computer",
+    maxDepth: 6,
+    timeBudgetMs: 900,
+    moveDelayMs: 550,
+    temperature: 0,
+    weights: {
+      "charge": 105.84714318118893,
+      "pawn": 367.21781352940616,
+      "advancement": 12.385061662722013,
+      "centerColumn": 3.8983635799610155,
+      "score": 500,
+      "zoneControl": 120,
+      "zoneCharge": 25,
+      "empowerPower": 32.36123749343047,
+      "tokenInHand": {
+        "charge": 9.093460765687196,
+        "attack": 85.49410437898582,
+        "split": 46.99622243370254,
+        "empower": 24.743805490509654
+      },
+      "tokenActive": {
+        "charge": 88.43386904582574,
+        "attack": 42.461999841702855,
+        "split": 120.31600380327085,
+        "empower": 11.241526156265868
+      },
+      "tokenConsumed": {
+        "charge": 12.059881772150682,
+        "attack": 5.197287989292909,
+        "split": 25.117036287822014,
+        "empower": 3.239087794613595
+      },
+      "tokenAligned": 1.3031334542247635
+    }
+  };
 
   // src/types.ts
   var PLAYER_IDS = ["top", "bottom"];
-  var TOKEN_TYPES = ["movement", "charge", "empower", "attack", "split"];
+  var TOKEN_TYPES = ["charge", "empower", "attack", "split"];
 
   // src/engine.ts
   function coordKey(coord) {
@@ -860,37 +908,53 @@
     ];
     return deltas.filter((cell) => isInsideBoard(cell, size));
   }
-  function getNeighbourCells(coord, size) {
-    const cells = [];
-    for (let rowOffset = -1; rowOffset <= 1; rowOffset += 1) {
-      for (let colOffset = -1; colOffset <= 1; colOffset += 1) {
-        if (rowOffset === 0 && colOffset === 0) continue;
-        const cell = { row: coord.row + rowOffset, col: coord.col + colOffset };
-        if (isInsideBoard(cell, size)) cells.push(cell);
-      }
-    }
-    return cells;
+  function getZoneGridSize(config) {
+    const zoneSize = Math.max(1, Math.floor(config.zones.size));
+    return Math.ceil(config.boardSize / zoneSize);
   }
-  function getMovementCells(state, pawn, axis, size) {
-    const cells = [];
-    const offsets = axis === "row" ? [
-      { row: 0, col: -1 },
-      { row: 0, col: 1 }
-    ] : [
-      { row: -1, col: 0 },
-      { row: 1, col: 0 }
-    ];
-    for (const offset of offsets) {
-      let row = pawn.row + offset.row;
-      let col = pawn.col + offset.col;
-      while (isInsideBoard({ row, col }, size)) {
-        if (getPawnAt(state, row, col)) break;
-        cells.push({ row, col });
-        row += offset.row;
-        col += offset.col;
+  function getZoneCount(config) {
+    const grid = getZoneGridSize(config);
+    return grid * grid;
+  }
+  function getBoardZone(row, col, config) {
+    if (!isInsideBoard({ row, col }, config.boardSize)) return null;
+    const zoneSize = Math.max(1, Math.floor(config.zones.size));
+    return { row: Math.floor(row / zoneSize), col: Math.floor(col / zoneSize) };
+  }
+  function getZoneIndexAt(row, col, config) {
+    const zone = getBoardZone(row, col, config);
+    if (!zone) return -1;
+    return zone.row * getZoneGridSize(config) + zone.col;
+  }
+  function getZoneCoords(zoneIndex, config) {
+    const grid = getZoneGridSize(config);
+    if (!Number.isInteger(zoneIndex) || zoneIndex < 0 || zoneIndex >= grid * grid) return null;
+    return { row: Math.floor(zoneIndex / grid), col: zoneIndex % grid };
+  }
+  function getZoneBaseValue(config, zoneRow, zoneCol) {
+    return config.zones.values[zoneRow]?.[zoneCol] ?? 0;
+  }
+  function getZoneValue(state, zoneIndex, config) {
+    const coords = getZoneCoords(zoneIndex, config);
+    if (!coords) return 0;
+    const base = getZoneBaseValue(config, coords.row, coords.col);
+    const cap = Math.max(0, config.zones.killBonusCap);
+    const bonus = Math.min(Math.max(0, state.zoneBonuses[zoneIndex] ?? 0), cap);
+    return base + bonus;
+  }
+  function getZoneChargeTotals(state, zoneIndex, config) {
+    const totals = { top: 0, bottom: 0 };
+    for (const pawn of state.pawns) {
+      if (getZoneIndexAt(pawn.row, pawn.col, config) === zoneIndex) {
+        totals[pawn.owner] += pawn.charges;
       }
     }
-    return cells;
+    return totals;
+  }
+  function getZoneController(state, zoneIndex, config) {
+    const totals = getZoneChargeTotals(state, zoneIndex, config);
+    if (totals.top === totals.bottom) return null;
+    return totals.top > totals.bottom ? "top" : "bottom";
   }
   function findPawn(state, pawnId) {
     return state.pawns.find((pawn) => pawn.id === pawnId);
@@ -924,18 +988,38 @@
       (token) => token.location === "board" && token.owner === pawn.owner && isTokenAlignedWithPawn(token, pawn, config)
     );
   }
-  function canPawnPayStep(pawn, config) {
-    const cost = config.rules.pawnMoveChargeCost;
-    if (pawn.charges < cost) return false;
-    const remaining = pawn.charges - cost;
-    return remaining > 0 || config.rules.allowLastChargeMove && remaining === 0;
+  function getChargeGain(pawn, config) {
+    const gain = Math.max(0, config.rules.chargeTokenGain);
+    const ceiling = Math.max(config.rules.maxPawnCharges, pawn.charges);
+    const after = Math.min(pawn.charges + gain, ceiling);
+    return Math.max(0, after - pawn.charges);
   }
   function getRegularMoveTargets(state, pawnId, config) {
     const pawn = findPawn(state, pawnId);
-    if (!pawn || !canPawnPayStep(pawn, config)) return [];
-    return getNeighbourCells(pawn, config.boardSize).filter(
-      (cell) => isFreeBoardCell(state, cell, config.boardSize)
-    );
+    if (!pawn) return [];
+    const directions = [
+      { row: -1, col: -1 },
+      { row: -1, col: 0 },
+      { row: -1, col: 1 },
+      { row: 0, col: -1 },
+      { row: 0, col: 1 },
+      { row: 1, col: -1 },
+      { row: 1, col: 0 },
+      { row: 1, col: 1 }
+    ];
+    const cells = [];
+    const size = config.boardSize;
+    for (const direction of directions) {
+      let row = pawn.row + direction.row;
+      let col = pawn.col + direction.col;
+      while (isInsideBoard({ row, col }, size)) {
+        if (getPawnAt(state, row, col)) break;
+        cells.push({ row, col });
+        row += direction.row;
+        col += direction.col;
+      }
+    }
+    return cells;
   }
   function getPlacementCells(state, tokenId, config) {
     const token = findToken(state, tokenId);
@@ -997,16 +1081,8 @@
         targetPawnIds: getAdjacentEnemies(state, pawn).map((enemy) => enemy.id)
       };
     }
-    const axis = getEffectAxis(
-      token,
-      config,
-      token.type === "movement" ? config.rules.movementTokenAxis : config.rules.splitTokenAxis
-    );
+    const axis = getEffectAxis(token, config, config.rules.splitTokenAxis);
     if (axis === null) return null;
-    if (token.type === "movement") {
-      const cells2 = getMovementCells(state, pawn, axis, config.boardSize);
-      return { effect: "movement", tokenId: token.id, axis, cells: cells2, targetPawnIds: [] };
-    }
     const cells = pawn.charges >= config.rules.splitMinCharges ? getAdjacentCells(pawn, axis, config.boardSize).filter(
       (cell) => isFreeBoardCell(state, cell, config.boardSize)
     ) : [];
@@ -1032,9 +1108,12 @@
       for (const token of getAlignedTokensForPawn(state, pawn.id, config)) {
         const preview = getActivationTargets(state, pawn.id, token.id, config);
         if (!preview) continue;
-        if (preview.effect === "charge") return true;
+        if (preview.effect === "charge") {
+          if (getChargeGain(pawn, config) > 0) return true;
+          continue;
+        }
         if (preview.effect === "attack" && preview.targetPawnIds.length > 0) return true;
-        if ((preview.effect === "movement" || preview.effect === "split") && preview.cells.length > 0) {
+        if (preview.effect === "split" && preview.cells.length > 0) {
           return true;
         }
       }
@@ -1050,7 +1129,10 @@
       winner: null,
       changedPawnIds: [],
       nextPawnNumber: 1,
-      nextTokenNumber: 1
+      nextTokenNumber: 1,
+      scores: { top: 0, bottom: 0 },
+      round: 1,
+      zoneBonuses: new Array(getZoneCount(config)).fill(0)
     };
     let pawnCounter = 0;
     let tokenCounter = 0;
@@ -1063,7 +1145,7 @@
           owner: player,
           row: spec.row,
           col: spec.col,
-          charges: spec.charges
+          charges: Math.min(spec.charges, config.rules.maxPawnCharges)
         });
       }
       for (const type of playerConfig.hand) {
@@ -1083,6 +1165,21 @@
     state.nextTokenNumber = tokenCounter + 1;
     return state;
   }
+  function cloneGameState(state) {
+    return {
+      pawns: state.pawns.map((pawn) => ({ ...pawn })),
+      tokens: state.tokens.map((token) => ({ ...token })),
+      currentPlayer: state.currentPlayer,
+      manoeuvresLeft: state.manoeuvresLeft,
+      winner: state.winner,
+      changedPawnIds: state.changedPawnIds.slice(),
+      nextPawnNumber: state.nextPawnNumber,
+      nextTokenNumber: state.nextTokenNumber,
+      scores: { top: state.scores.top, bottom: state.scores.bottom },
+      round: state.round,
+      zoneBonuses: state.zoneBonuses.slice()
+    };
+  }
   function fail(error) {
     return { ok: false, error };
   }
@@ -1097,15 +1194,14 @@
         if (!pawn) return fail("Pawn not found.");
         if (pawn.owner !== current) return fail("That pawn belongs to the other player.");
         if (!isInsideBoard(action.to, size)) return fail("Choose a board cell.");
-        if (!isAdjacent(pawn, action.to)) {
-          return fail("A pawn can only move to an adjacent cell, diagonals included.");
-        }
         if (getPawnAt(state, action.to.row, action.to.col)) return fail("That cell is occupied.");
-        if (!canPawnPayStep(pawn, config)) {
-          const cost = config.rules.pawnMoveChargeCost;
-          return fail(
-            config.rules.allowLastChargeMove ? `This pawn needs at least ${cost} charge(s) to move.` : `This pawn needs more than ${cost} charge(s) to make a regular move.`
-          );
+        if (!getRegularMoveTargets(state, pawn.id, config).some((cell) => isSameCoord(cell, action.to))) {
+          const rowDistance = Math.abs(pawn.row - action.to.row);
+          const colDistance = Math.abs(pawn.col - action.to.col);
+          if (rowDistance !== 0 && colDistance !== 0 && rowDistance !== colDistance) {
+            return fail("A pawn can only move along a row, column or diagonal.");
+          }
+          return fail("Another pawn blocks that path.");
         }
         return { ok: true };
       }
@@ -1126,12 +1222,11 @@
         }
         const preview = getActivationTargets(state, pawn.id, token.id, config);
         if (!preview) return fail("That token cannot be activated by this pawn.");
-        if (preview.effect === "charge") return { ok: true };
-        if (preview.effect === "movement") {
-          if (preview.cells.length === 0) return fail("There is no free cell for this movement.");
-          const to = action.to;
-          if (!to || !preview.cells.some((cell) => isSameCoord(cell, to))) {
-            return fail("Choose a free cell on the movement line.");
+        if (preview.effect === "charge") {
+          if (getChargeGain(pawn, config) <= 0) {
+            return fail(
+              `This pawn already has the maximum ${config.rules.maxPawnCharges} charges.`
+            );
           }
           return { ok: true };
         }
@@ -1237,6 +1332,13 @@
     if (!bottomAlive) return "top";
     return null;
   }
+  function addKillBonus(state, pawn, config) {
+    const zoneIndex = getZoneIndexAt(pawn.row, pawn.col, config);
+    if (zoneIndex < 0) return;
+    const cap = Math.max(0, config.zones.killBonusCap);
+    const current = state.zoneBonuses[zoneIndex] ?? 0;
+    if (current < cap) state.zoneBonuses[zoneIndex] = current + 1;
+  }
   function resolveCombat(state, attacker, defender, config) {
     const attackerBefore = attacker.charges;
     const defenderBefore = defender.charges;
@@ -1275,12 +1377,16 @@
       damageToDefender
     };
     if (attackerHurt) {
-      if (attackerDestroyed) removePawn(state, attacker.id);
-      else markChanged(state, attacker.id);
+      if (attackerDestroyed) {
+        addKillBonus(state, attacker, config);
+        removePawn(state, attacker.id);
+      } else markChanged(state, attacker.id);
     }
     if (defenderHurt) {
-      if (defenderDestroyed) removePawn(state, defender.id);
-      else markChanged(state, defender.id);
+      if (defenderDestroyed) {
+        addKillBonus(state, defender, config);
+        removePawn(state, defender.id);
+      } else markChanged(state, defender.id);
     }
     return report;
   }
@@ -1290,12 +1396,8 @@
       case "pawnMove": {
         const pawn = findPawn(next, action.pawnId);
         if (!pawn) throw new Error("Validated pawn is missing.");
-        const before = pawn.charges;
         pawn.row = action.to.row;
         pawn.col = action.to.col;
-        pawn.charges -= config.rules.pawnMoveChargeCost;
-        if (pawn.charges <= 0) removePawn(next, pawn.id);
-        else if (pawn.charges !== before) markChanged(next, pawn.id);
         break;
       }
       case "tokenActivate": {
@@ -1303,17 +1405,11 @@
         const token = findToken(next, action.tokenId);
         if (!pawn || !token) throw new Error("Validated pieces are missing.");
         if (token.type === "charge") {
-          const before = pawn.charges;
-          pawn.charges += config.rules.chargeTokenGain;
-          if (pawn.charges !== before) markChanged(next, pawn.id);
-          token.consumed = true;
-          break;
-        }
-        if (token.type === "movement") {
-          const to = action.to;
-          if (!to) throw new Error("Movement target missing.");
-          pawn.row = to.row;
-          pawn.col = to.col;
+          const gain = getChargeGain(pawn, config);
+          if (gain > 0) {
+            pawn.charges += gain;
+            markChanged(next, pawn.id);
+          }
           token.consumed = true;
           break;
         }
@@ -1382,9 +1478,63 @@
     }
     return { combat };
   }
+  function scoreBoardZones(state, config) {
+    const grid = getZoneGridSize(config);
+    const awards = [];
+    for (let zoneRow = 0; zoneRow < grid; zoneRow += 1) {
+      for (let zoneCol = 0; zoneCol < grid; zoneCol += 1) {
+        const zoneIndex = zoneRow * grid + zoneCol;
+        const totals = getZoneChargeTotals(state, zoneIndex, config);
+        const winner = totals.top === totals.bottom ? null : totals.top > totals.bottom ? "top" : "bottom";
+        const points = getZoneValue(state, zoneIndex, config);
+        if (winner !== null && points > 0) state.scores[winner] += points;
+        awards.push({
+          zoneIndex,
+          zoneRow,
+          zoneCol,
+          winner,
+          points,
+          topCharges: totals.top,
+          bottomCharges: totals.bottom
+        });
+      }
+    }
+    return awards;
+  }
+  function computeScoreWinner(state, config) {
+    const threshold = config.zones.winScore;
+    const topReached = state.scores.top >= threshold;
+    const bottomReached = state.scores.bottom >= threshold;
+    if (!topReached && !bottomReached) return null;
+    if (topReached && bottomReached) {
+      if (state.scores.top === state.scores.bottom) return "draw";
+      return state.scores.top > state.scores.bottom ? "top" : "bottom";
+    }
+    return topReached ? "top" : "bottom";
+  }
   function endTurn(state, config, events, reason) {
     const finishedPlayer = state.currentPlayer;
     events.push({ type: "turnEnded", player: finishedPlayer, reason });
+    if (finishedPlayer !== config.startingPlayer) {
+      const scoresBefore = { top: state.scores.top, bottom: state.scores.bottom };
+      const awards = scoreBoardZones(state, config);
+      events.push({
+        type: "roundScored",
+        round: state.round,
+        awards,
+        scoresBefore,
+        scoresAfter: { top: state.scores.top, bottom: state.scores.bottom }
+      });
+      state.round += 1;
+      const scoreWinner = computeScoreWinner(state, config);
+      if (scoreWinner !== null) {
+        state.winner = scoreWinner;
+        events.push(
+          scoreWinner === "draw" ? { type: "draw" } : { type: "gameOver", winner: scoreWinner }
+        );
+        return;
+      }
+    }
     const nextPlayer = otherPlayer(finishedPlayer);
     if (!hasAnyLegalAction(state, nextPlayer, config)) {
       state.winner = "draw";
@@ -1398,7 +1548,7 @@
   function applyAction(state, action, config) {
     const validation = validateAction(state, action, config);
     if (!validation.ok) return validation;
-    const next = structuredClone(state);
+    const next = cloneGameState(state);
     next.changedPawnIds = [];
     const { combat } = executeAction(next, action, config);
     next.manoeuvresLeft = Math.max(0, next.manoeuvresLeft - 1);
@@ -1416,6 +1566,545 @@
       endTurn(next, config, events, "noManoeuvres");
     }
     return { ok: true, state: next, events, combat };
+  }
+
+  // src/ai.ts
+  var MATE_SCORE = 1e6;
+  var MATE_THRESHOLD = MATE_SCORE / 2;
+  var INF = MATE_SCORE * 10;
+  var TT_SIZE_LIMIT = 2e5;
+  var TIMEOUT = /* @__PURE__ */ Symbol("ai-search-timeout");
+  function terminalScore(winner, perspective, ply) {
+    if (winner === "draw") return 0;
+    const score = MATE_SCORE - ply;
+    return winner === perspective ? score : -score;
+  }
+  function sideScore(state, side, config, weights) {
+    const size = config.boardSize;
+    const colCounts = new Array(size).fill(0);
+    const rowCounts = new Array(size).fill(0);
+    const empowersByCol = new Array(size).fill(0);
+    const empowersByRow = new Array(size).fill(0);
+    const zoneCount = getZoneCount(config);
+    const ownZoneCharges = new Array(zoneCount).fill(0);
+    const enemyZoneCharges = new Array(zoneCount).fill(0);
+    for (const pawn of state.pawns) {
+      const zoneIndex = getZoneIndexAt(pawn.row, pawn.col, config);
+      if (zoneIndex >= 0) {
+        if (pawn.owner === side) {
+          ownZoneCharges[zoneIndex] = (ownZoneCharges[zoneIndex] ?? 0) + pawn.charges;
+        } else {
+          enemyZoneCharges[zoneIndex] = (enemyZoneCharges[zoneIndex] ?? 0) + pawn.charges;
+        }
+      }
+      if (pawn.owner !== side) continue;
+      colCounts[pawn.col] = (colCounts[pawn.col] ?? 0) + 1;
+      rowCounts[pawn.row] = (rowCounts[pawn.row] ?? 0) + 1;
+    }
+    for (const token of state.tokens) {
+      if (token.owner !== side || token.type !== "empower" || token.location !== "board") {
+        continue;
+      }
+      if (token.row === null || token.col === null) continue;
+      if (token.row === -1 || token.row === size) {
+        empowersByCol[token.col] = (empowersByCol[token.col] ?? 0) + 1;
+      } else {
+        empowersByRow[token.row] = (empowersByRow[token.row] ?? 0) + 1;
+      }
+    }
+    let score = 0;
+    score += (state.scores[side] ?? 0) * weights.score;
+    for (let zoneIndex = 0; zoneIndex < zoneCount; zoneIndex += 1) {
+      const zoneValue = getZoneValue(state, zoneIndex, config);
+      if (zoneValue <= 0) continue;
+      const own = ownZoneCharges[zoneIndex] ?? 0;
+      const enemy = enemyZoneCharges[zoneIndex] ?? 0;
+      score += own * zoneValue * weights.zoneCharge;
+      if (own > enemy) score += zoneValue * weights.zoneControl;
+    }
+    for (const pawn of state.pawns) {
+      if (pawn.owner !== side) continue;
+      const progress = side === "top" ? pawn.row : size - 1 - pawn.row;
+      const centrality = (size - 1 - Math.abs(2 * pawn.col - (size - 1))) / 2;
+      const empowerPoints = ((empowersByCol[pawn.col] ?? 0) + (empowersByRow[pawn.row] ?? 0)) * config.rules.empowerBonus;
+      score += pawn.charges * weights.charge + weights.pawn + progress * weights.advancement + centrality * weights.centerColumn + empowerPoints * weights.empowerPower;
+    }
+    for (const token of state.tokens) {
+      if (token.owner !== side) continue;
+      if (token.location === "hand") {
+        score += weights.tokenInHand[token.type];
+        continue;
+      }
+      if (token.type === "empower") {
+        score += weights.tokenActive.empower;
+        continue;
+      }
+      if (token.consumed) {
+        score += weights.tokenConsumed[token.type];
+        continue;
+      }
+      let aligned = 0;
+      if (token.row !== null && token.col !== null) {
+        aligned = token.row === -1 || token.row === size ? colCounts[token.col] ?? 0 : rowCounts[token.row] ?? 0;
+      }
+      score += weights.tokenActive[token.type] + Math.min(aligned, 3) * weights.tokenAligned;
+    }
+    return score;
+  }
+  function evaluateState(state, config, perspective = state.currentPlayer, weights = AI_CONFIG.weights) {
+    if (state.winner !== null) return terminalScore(state.winner, perspective, 0);
+    const score = sideScore(state, perspective, config, weights) - sideScore(state, otherPlayer(perspective), config, weights);
+    return score === 0 ? 0 : score;
+  }
+  function generateLegalMoves(state, config) {
+    if (state.winner !== null || state.manoeuvresLeft <= 0) return [];
+    const player = state.currentPlayer;
+    const ownPawns = state.pawns.filter((pawn) => pawn.owner === player);
+    if (ownPawns.length === 0) return [];
+    const ownTokens = state.tokens.filter((token) => token.owner === player);
+    const moves = [];
+    for (const token of ownTokens) {
+      if (token.location === "hand") {
+        for (const to of getPlacementCells(state, token.id, config)) {
+          moves.push({ kind: "tokenPlace", tokenId: token.id, to });
+        }
+        continue;
+      }
+      for (const to of getTokenStepTargets(state, token.id, config)) {
+        moves.push({ kind: "tokenStep", tokenId: token.id, to });
+      }
+      if (token.consumed && token.type !== "empower") {
+        moves.push({ kind: "tokenFlip", tokenId: token.id });
+      }
+      for (const otherId of getSwapTargets(state, token.id)) {
+        if (token.id < otherId) {
+          moves.push({ kind: "tokenSwap", tokenId: token.id, withTokenId: otherId });
+        }
+      }
+    }
+    for (const pawn of ownPawns) {
+      for (const to of getRegularMoveTargets(state, pawn.id, config)) {
+        moves.push({ kind: "pawnMove", pawnId: pawn.id, to });
+      }
+      for (const token of getAlignedTokensForPawn(state, pawn.id, config)) {
+        const preview = getActivationTargets(state, pawn.id, token.id, config);
+        if (!preview) continue;
+        if (preview.effect === "charge") {
+          if (getChargeGain(pawn, config) > 0) {
+            moves.push({ kind: "tokenActivate", pawnId: pawn.id, tokenId: token.id });
+          }
+        } else if (preview.effect === "attack") {
+          for (const targetPawnId of preview.targetPawnIds) {
+            moves.push({
+              kind: "tokenActivate",
+              pawnId: pawn.id,
+              tokenId: token.id,
+              targetPawnId
+            });
+          }
+        } else {
+          for (const to of preview.cells) {
+            moves.push({ kind: "tokenActivate", pawnId: pawn.id, tokenId: token.id, to });
+          }
+        }
+      }
+    }
+    return moves;
+  }
+  function candidateMoves(state, config) {
+    const raw = generateLegalMoves(state, config);
+    const filtered = [];
+    const seenPlacements = /* @__PURE__ */ new Set();
+    for (const move of raw) {
+      if (move.kind === "tokenPlace") {
+        const token = findToken(state, move.tokenId);
+        if (!token) continue;
+        const key = `${token.type}:${move.to.row},${move.to.col}`;
+        if (seenPlacements.has(key)) continue;
+        seenPlacements.add(key);
+      } else if (move.kind === "tokenSwap") {
+        const first = findToken(state, move.tokenId);
+        const second = findToken(state, move.withTokenId);
+        if (first && second && first.type === second.type && first.consumed === second.consumed) {
+          continue;
+        }
+      }
+      filtered.push(move);
+    }
+    return filtered;
+  }
+  function stateKey(state) {
+    let key = `${state.currentPlayer}|${state.manoeuvresLeft}|${state.round}|${state.scores.top},${state.scores.bottom}|${state.zoneBonuses.join(",")}|`;
+    for (const pawn of state.pawns) {
+      key += `${pawn.id}:${pawn.owner}:${pawn.row},${pawn.col},${pawn.charges};`;
+    }
+    key += "|";
+    for (const token of state.tokens) {
+      const place = token.location === "hand" ? "h" : `${token.row},${token.col}`;
+      key += `${token.id}:${token.type}:${token.owner}:${place}:${token.consumed ? 1 : 0};`;
+    }
+    return key;
+  }
+  function moveKey(move) {
+    switch (move.kind) {
+      case "pawnMove":
+        return `pm|${move.pawnId}|${move.to.row},${move.to.col}`;
+      case "tokenActivate":
+        return `ta|${move.pawnId}|${move.tokenId}|${move.to ? `${move.to.row},${move.to.col}` : ""}|${move.targetPawnId ?? ""}`;
+      case "tokenPlace":
+        return `tp|${move.tokenId}|${move.to.row},${move.to.col}`;
+      case "tokenStep":
+        return `ts|${move.tokenId}|${move.to.row},${move.to.col}`;
+      case "tokenFlip":
+        return `tf|${move.tokenId}`;
+      case "tokenSwap":
+        return `sw|${move.tokenId}|${move.withTokenId}`;
+    }
+  }
+  function ownPawnsAlignedWithActionCell(state, owner, row, col, config) {
+    const size = config.boardSize;
+    let count = 0;
+    for (const pawn of state.pawns) {
+      if (pawn.owner !== owner) continue;
+      if (row === -1 || row === size) {
+        if (pawn.col === col) count += 1;
+      } else if (pawn.row === row) {
+        count += 1;
+      }
+    }
+    return count;
+  }
+  function movePriority(state, move, config) {
+    switch (move.kind) {
+      case "tokenActivate": {
+        const token = findToken(state, move.tokenId);
+        if (!token) return 0;
+        if (token.type === "attack") return 900;
+        if (token.type === "charge") return 800;
+        if (token.type === "split") return 650;
+        return 100;
+      }
+      case "tokenPlace": {
+        const token = findToken(state, move.tokenId);
+        if (!token) return 0;
+        const aligned = ownPawnsAlignedWithActionCell(state, token.owner, move.to.row, move.to.col, config);
+        const typeBonus = token.type === "empower" ? 60 : token.type === "attack" ? 30 : 0;
+        return 200 + Math.min(aligned, 3) * 40 + typeBonus;
+      }
+      case "tokenFlip":
+        return 260;
+      case "pawnMove": {
+        const pawn = findPawn(state, move.pawnId);
+        if (!pawn) return 0;
+        const forward = pawn.owner === "top" ? move.to.row - pawn.row : pawn.row - move.to.row;
+        return 320 + forward * 25;
+      }
+      case "tokenStep": {
+        const token = findToken(state, move.tokenId);
+        if (!token) return 0;
+        const newAlignment = ownPawnsAlignedWithActionCell(
+          state,
+          token.owner,
+          move.to.row,
+          move.to.col,
+          config
+        );
+        return 120 + Math.min(newAlignment, 2) * 20;
+      }
+      case "tokenSwap":
+        return 40;
+    }
+  }
+  function orderMovesHeuristically(state, moves, ctx, ttMoveKey) {
+    const scored = moves.map((move) => ({
+      move,
+      priority: movePriority(state, move, ctx.config) + (moveKey(move) === ttMoveKey ? 1e5 : 0)
+    }));
+    scored.sort((a, b) => b.priority - a.priority);
+    return scored.map((entry) => entry.move);
+  }
+  function buildChildren(state, moves, maximizing, ctx, ttMoveKey) {
+    const children = [];
+    for (const move of moves) {
+      const result = applyAction(state, move, ctx.config);
+      if (!result.ok) continue;
+      children.push({
+        move,
+        state: result.state,
+        staticScore: evaluateState(result.state, ctx.config, ctx.rootSide, ctx.weights)
+      });
+      if ((children.length & 31) === 0 && ctx.now() > ctx.deadline) throw TIMEOUT;
+    }
+    children.sort(
+      (a, b) => maximizing ? b.staticScore - a.staticScore : a.staticScore - b.staticScore
+    );
+    if (ttMoveKey !== null) {
+      const index = children.findIndex((child) => moveKey(child.move) === ttMoveKey);
+      if (index > 0) {
+        const preferred = children.splice(index, 1)[0];
+        if (preferred) children.unshift(preferred);
+      }
+    }
+    return children;
+  }
+  function evaluateNode(state, depthRemaining, alpha, beta, ctx, ply) {
+    ctx.nodes += 1;
+    if ((ctx.nodes & 63) === 0 && ctx.now() > ctx.deadline) throw TIMEOUT;
+    if (state.winner !== null) return terminalScore(state.winner, ctx.rootSide, ply);
+    if (depthRemaining <= 0) {
+      return evaluateState(state, ctx.config, ctx.rootSide, ctx.weights);
+    }
+    const key = stateKey(state);
+    const entry = ctx.tt.get(key);
+    let ttMoveKey = null;
+    if (entry) {
+      if (entry.depth >= depthRemaining) {
+        if (entry.flag === "exact") return entry.score;
+        if (entry.flag === "lower") {
+          if (entry.score > alpha) alpha = entry.score;
+        } else if (entry.score < beta) {
+          beta = entry.score;
+        }
+        if (alpha >= beta) return entry.score;
+      }
+      if (entry.move) ttMoveKey = moveKey(entry.move);
+    }
+    const maximizing = state.currentPlayer === ctx.rootSide;
+    const moves = candidateMoves(state, ctx.config);
+    if (moves.length === 0) {
+      return evaluateState(state, ctx.config, ctx.rootSide, ctx.weights);
+    }
+    if (depthRemaining === 1) {
+      const ordered = orderMovesHeuristically(state, moves, ctx, ttMoveKey);
+      const alphaBefore2 = alpha;
+      const betaBefore2 = beta;
+      let best2 = maximizing ? -INF : INF;
+      let bestMove2 = null;
+      let examined = 0;
+      for (const move of ordered) {
+        examined += 1;
+        if ((examined & 15) === 0 && ctx.now() > ctx.deadline) throw TIMEOUT;
+        const result = applyAction(state, move, ctx.config);
+        if (!result.ok) continue;
+        const score = result.state.winner !== null ? terminalScore(result.state.winner, ctx.rootSide, ply + 1) : evaluateState(result.state, ctx.config, ctx.rootSide, ctx.weights);
+        if (maximizing) {
+          if (score > best2) {
+            best2 = score;
+            bestMove2 = move;
+          }
+          if (best2 > alpha) alpha = best2;
+        } else {
+          if (score < best2) {
+            best2 = score;
+            bestMove2 = move;
+          }
+          if (best2 < beta) beta = best2;
+        }
+        if (alpha >= beta) break;
+      }
+      if (bestMove2 !== null && Math.abs(best2) < MATE_THRESHOLD) {
+        const flag = best2 <= alphaBefore2 ? "upper" : best2 >= betaBefore2 ? "lower" : "exact";
+        if (ctx.tt.size >= TT_SIZE_LIMIT) ctx.tt.clear();
+        ctx.tt.set(key, { depth: depthRemaining, score: best2, flag, move: bestMove2 });
+      }
+      return best2;
+    }
+    const children = buildChildren(state, moves, maximizing, ctx, ttMoveKey);
+    if (children.length === 0) {
+      return evaluateState(state, ctx.config, ctx.rootSide, ctx.weights);
+    }
+    const alphaBefore = alpha;
+    const betaBefore = beta;
+    let best = maximizing ? -INF : INF;
+    let bestMove = null;
+    for (const child of children) {
+      const score = evaluateNode(child.state, depthRemaining - 1, alpha, beta, ctx, ply + 1);
+      if (maximizing) {
+        if (score > best) {
+          best = score;
+          bestMove = child.move;
+        }
+        if (best > alpha) alpha = best;
+      } else {
+        if (score < best) {
+          best = score;
+          bestMove = child.move;
+        }
+        if (best < beta) beta = best;
+      }
+      if (alpha >= beta) break;
+    }
+    if (bestMove !== null && Math.abs(best) < MATE_THRESHOLD) {
+      const flag = best <= alphaBefore ? "upper" : best >= betaBefore ? "lower" : "exact";
+      if (ctx.tt.size >= TT_SIZE_LIMIT) ctx.tt.clear();
+      ctx.tt.set(key, { depth: depthRemaining, score: best, flag, move: bestMove });
+    }
+    return best;
+  }
+  function searchRoot(state, depth, ctx, rootKey) {
+    const entry = ctx.tt.get(rootKey);
+    const ttMoveKey = entry?.move ? moveKey(entry.move) : null;
+    const moves = candidateMoves(state, ctx.config);
+    const children = buildChildren(state, moves, true, ctx, ttMoveKey);
+    if (children.length === 0) return null;
+    let bestScore = -INF;
+    let bestMove = null;
+    const scoredMoves = [];
+    for (const child of children) {
+      const score = evaluateNode(child.state, depth - 1, -INF, INF, ctx, 1);
+      scoredMoves.push({ move: child.move, score });
+      if (score > bestScore) {
+        bestScore = score;
+        bestMove = child.move;
+      }
+    }
+    if (!bestMove) return null;
+    if (Math.abs(bestScore) < MATE_THRESHOLD) {
+      ctx.tt.set(rootKey, { depth, score: bestScore, flag: "exact", move: bestMove });
+    }
+    return { moves: scoredMoves, bestMove, bestScore };
+  }
+  function softmaxProbabilities(scores, temperature) {
+    if (scores.length === 0) return [];
+    const temp = temperature > 0 ? temperature : 0;
+    if (temp === 0) {
+      let bestIndex = 0;
+      for (let index = 1; index < scores.length; index += 1) {
+        if ((scores[index] ?? -Infinity) > (scores[bestIndex] ?? -Infinity)) bestIndex = index;
+      }
+      return scores.map((_, index) => index === bestIndex ? 1 : 0);
+    }
+    let maxScore = -Infinity;
+    for (const score of scores) {
+      if (score > maxScore) maxScore = score;
+    }
+    const weights = scores.map((score) => Math.exp((score - maxScore) / temp));
+    const total = weights.reduce((sum, weight) => sum + weight, 0);
+    if (!(total > 0) || !Number.isFinite(total)) {
+      return scores.map(() => 1 / scores.length);
+    }
+    return weights.map((weight) => weight / total);
+  }
+  function sampleSoftmaxIndex(scores, temperature, rng = Math.random) {
+    const probabilities = softmaxProbabilities(scores, temperature);
+    if (probabilities.length === 0) return -1;
+    const rawRoll = rng();
+    const roll = Number.isFinite(rawRoll) ? Math.min(Math.max(rawRoll, 0), 1 - Number.EPSILON) : 0;
+    let cumulative = 0;
+    let lastPositive = 0;
+    for (let index = 0; index < probabilities.length; index += 1) {
+      const probability = probabilities[index] ?? 0;
+      if (probability > 0) lastPositive = index;
+      cumulative += probability;
+      if (roll < cumulative) return index;
+    }
+    return lastPositive;
+  }
+  function chooseComputerMove(state, config, options = {}) {
+    const now = options.now ?? (() => performance.now());
+    const started = now();
+    const maxDepth = Math.max(1, Math.floor(options.maxDepth ?? AI_CONFIG.maxDepth));
+    const budget = Math.max(0, options.timeBudgetMs ?? AI_CONFIG.timeBudgetMs);
+    const temperature = options.temperature ?? AI_CONFIG.temperature;
+    const rng = options.rng ?? Math.random;
+    const weights = options.weights ?? AI_CONFIG.weights;
+    const rootSide = state.currentPlayer;
+    const rootMoves = state.winner !== null ? [] : candidateMoves(state, config);
+    if (rootMoves.length === 0) {
+      return {
+        move: null,
+        score: evaluateState(state, config, rootSide, weights),
+        depth: 0,
+        nodes: 0,
+        elapsedMs: now() - started,
+        timedOut: false
+      };
+    }
+    const firstMove = rootMoves[0];
+    if (!firstMove) {
+      return {
+        move: null,
+        score: evaluateState(state, config, rootSide, weights),
+        depth: 0,
+        nodes: 0,
+        elapsedMs: now() - started,
+        timedOut: false
+      };
+    }
+    const ctx = {
+      config,
+      weights,
+      rootSide,
+      deadline: started + budget,
+      now,
+      nodes: 0,
+      tt: /* @__PURE__ */ new Map()
+    };
+    const rootKey = stateKey(state);
+    let bestMove = firstMove;
+    let bestScore = -INF;
+    let completedDepth = 0;
+    let timedOut = false;
+    let scoredMoves = null;
+    for (let depth = 1; depth <= maxDepth; depth += 1) {
+      if (completedDepth > 0 && now() >= ctx.deadline) {
+        timedOut = true;
+        break;
+      }
+      try {
+        const result = searchRoot(state, depth, ctx, rootKey);
+        if (!result) break;
+        bestMove = result.bestMove;
+        bestScore = result.bestScore;
+        scoredMoves = result.moves;
+        completedDepth = depth;
+        if (bestScore >= MATE_THRESHOLD) break;
+      } catch (error) {
+        if (error === TIMEOUT) {
+          timedOut = true;
+          break;
+        }
+        throw error;
+      }
+    }
+    if (completedDepth === 0) {
+      let fallbackScore = -INF;
+      const fallbackMoves = [];
+      for (const move of rootMoves) {
+        const applied = applyAction(state, move, config);
+        if (!applied.ok) continue;
+        const score = evaluateState(applied.state, config, rootSide, weights);
+        fallbackMoves.push({ move, score });
+        if (score > fallbackScore) {
+          fallbackScore = score;
+          bestMove = move;
+          bestScore = score;
+        }
+      }
+      if (fallbackMoves.length > 0) scoredMoves = fallbackMoves;
+    }
+    let chosenMove = bestMove;
+    let chosenScore = bestScore;
+    if (scoredMoves !== null) {
+      const sampledIndex = sampleSoftmaxIndex(
+        scoredMoves.map((entry) => entry.score),
+        temperature,
+        rng
+      );
+      const chosen = scoredMoves[sampledIndex];
+      if (chosen) {
+        chosenMove = chosen.move;
+        chosenScore = chosen.score;
+      }
+    }
+    return {
+      move: chosenMove,
+      score: chosenScore,
+      depth: completedDepth,
+      nodes: ctx.nodes,
+      elapsedMs: now() - started,
+      timedOut
+    };
   }
 
   // src/icons.ts
@@ -1442,9 +2131,6 @@
     close: stroke('<path d="M18 6 6 18"/><path d="m6 6 12 12"/>')
   };
   var TOKEN_ICONS = {
-    movement: stroke(
-      '<polyline points="5 9 2 12 5 15"/><polyline points="9 5 12 2 15 5"/><polyline points="15 19 12 22 9 19"/><polyline points="19 9 22 12 19 15"/><line x1="2" y1="12" x2="22" y2="12"/><line x1="12" y1="2" x2="12" y2="22"/>'
-    ),
     charge: '<svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2" fill="currentColor" stroke="none"/></svg>',
     empower: stroke(
       '<path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><line x1="12" y1="8" x2="12" y2="16"/><line x1="8" y1="12" x2="16" y2="12"/>'
@@ -5535,8 +6221,8 @@
   var $dd0187d7f28e386f$export$2e2bcd8739ae039 = (0, $416260bce337df90$export$ecd1fc136c422448);
 
   // src/protocol.ts
-  var PROTOCOL_VERSION = 1;
-  var MATCH_PEER_PREFIX = "wargame-v1-";
+  var PROTOCOL_VERSION = 3;
+  var MATCH_PEER_PREFIX = "wargame-v3-";
   var MATCH_CODE_LENGTH = 6;
   var MATCH_CODE_ALPHABET = "ABCDEFGHJKMNPQRSTUVWXYZ23456789";
   function generateMatchCode(random = Math.random) {
@@ -5588,6 +6274,10 @@
   }
   function isWinner(value) {
     return value === "top" || value === "bottom" || value === "draw";
+  }
+  function isScoreRecord(value) {
+    if (!isRecord(value)) return false;
+    return typeof value.top === "number" && Number.isSafeInteger(value.top) && value.top >= 0 && typeof value.bottom === "number" && Number.isSafeInteger(value.bottom) && value.bottom >= 0;
   }
   function isTokenType(value) {
     return typeof value === "string" && TOKEN_TYPES.includes(value);
@@ -5671,6 +6361,13 @@
       return false;
     }
     if (value.winner !== null && !isWinner(value.winner)) return false;
+    if (!isScoreRecord(value.scores)) return false;
+    if (!Number.isSafeInteger(value.round) || value.round < 1) return false;
+    if (!Array.isArray(value.zoneBonuses) || !value.zoneBonuses.every(
+      (bonus) => typeof bonus === "number" && Number.isSafeInteger(bonus) && bonus >= 0
+    )) {
+      return false;
+    }
     if (!Number.isSafeInteger(value.nextPawnNumber) || value.nextPawnNumber < 1) {
       return false;
     }
@@ -5687,6 +6384,15 @@
       case "turnStarted":
       case "autoPassed":
         return isPlayerId(value.player);
+      case "roundScored": {
+        if (!Number.isSafeInteger(value.round) || value.round < 1) return false;
+        if (!isScoreRecord(value.scoresBefore) || !isScoreRecord(value.scoresAfter)) return false;
+        if (!Array.isArray(value.awards)) return false;
+        return value.awards.every((award) => {
+          if (!isRecord(award)) return false;
+          return Number.isSafeInteger(award.zoneIndex) && award.zoneIndex >= 0 && Number.isSafeInteger(award.zoneRow) && award.zoneRow >= 0 && Number.isSafeInteger(award.zoneCol) && award.zoneCol >= 0 && (award.winner === null || isPlayerId(award.winner)) && isFiniteNumber(award.points) && award.points >= 0 && isFiniteNumber(award.topCharges) && isFiniteNumber(award.bottomCharges);
+        });
+      }
       case "gameOver":
         return isPlayerId(value.winner);
       case "draw":
@@ -6404,6 +7110,8 @@
     set("--overlay", config.theme.overlay);
     set("--shadow", config.theme.shadow);
     set("--turn-banner-ms", `${config.ui.turnBannerMs}ms`);
+    set("--computer-move-ms", `${config.ui.computerMoveHighlightMs}ms`);
+    set("--kill-bonus-pop-ms", `${config.ui.killBonusPopMs}ms`);
     const handColumns = Math.max(
       1,
       ...PLAYER_IDS.map((player) => config.players[player].hand.length)
@@ -6433,6 +7141,14 @@
   var resetBtn = requireElement("#resetBtn");
   var turnChip = requireElement("#turnChip");
   var turnLabel = requireElement("#turnLabel");
+  var topScoreChip = requireElement("#topScoreChip");
+  var bottomScoreChip = requireElement("#bottomScoreChip");
+  var topScoreLabel = requireElement("#topScoreLabel");
+  var bottomScoreLabel = requireElement("#bottomScoreLabel");
+  var topScoreValue = requireElement("#topScore");
+  var bottomScoreValue = requireElement("#bottomScore");
+  var roundChip = requireElement("#roundChip");
+  var roundValue = requireElement("#roundValue");
   var movesChip = requireElement("#movesChip");
   var movesCount = requireElement("#movesCount");
   var movesPips = requireElement("#movesPips");
@@ -6461,6 +7177,7 @@
   var leaveMatchBtn = requireElement("#leaveMatchBtn");
   var HOST_SIDE = "bottom";
   var GUEST_SIDE = "top";
+  var SOLO_HUMAN_SIDE = "bottom";
   var game = createInitialState(CONFIG);
   var mode = null;
   var history = [];
@@ -6476,6 +7193,18 @@
   var pendingHost = null;
   var pendingAttempt = null;
   var attemptCounter = 0;
+  var computerTimer;
+  var computerToken = 0;
+  var computerThinking = false;
+  var lastComputerMove = null;
+  var lastComputerMoveTimer;
+  var displayScores = { top: 0, bottom: 0 };
+  var displayRound = 1;
+  var scoringActive = false;
+  var scoringTimer;
+  var scoringToken = 0;
+  var zoneBonusPops = /* @__PURE__ */ new Map();
+  var zoneBonusPopTimer;
   function make(tag, className = "", text) {
     const node = document.createElement(tag);
     if (className) node.className = className;
@@ -6484,6 +7213,9 @@
   }
   function pluralize(count, singular, plural = `${singular}s`) {
     return count === 1 ? singular : plural;
+  }
+  function articleFor(word) {
+    return /^[aeiou]/i.test(word) ? "an" : "a";
   }
   function playerLabel(player) {
     return CONFIG.players[player].label;
@@ -6550,7 +7282,7 @@
         targetTokenIds: /* @__PURE__ */ new Set(),
         sourceCellKey: coordKey(pawn2),
         handTokenId: null,
-        hint: "Step: choose a highlighted cell."
+        hint: "Move: choose a highlighted cell along a row, column or diagonal."
       };
     }
     if (activeMode.kind === "tokenPlace") {
@@ -6627,7 +7359,7 @@
       targetTokenIds: /* @__PURE__ */ new Set(),
       sourceCellKey: coordKey(pawn),
       handTokenId: null,
-      hint: activeMode.kind === "tokenSplit" ? `Split: choose a highlighted adjacent cell in ${line}.` : `Movement: choose any highlighted cell in ${line}.`
+      hint: `Split: choose a highlighted adjacent cell in ${line}.`
     };
   }
   function cellAriaLabel(coord, kind, zone, pawn, token) {
@@ -6654,6 +7386,7 @@
   }
   function makePawnElement(pawn) {
     const pawnEl = make("span", `pawn player-${pawn.owner}`);
+    pawnEl.dataset.pieceId = pawn.id;
     if (game.changedPawnIds.includes(pawn.id)) pawnEl.classList.add("is-changed");
     const empowerBonus = getEmpowerBonus(game, pawn, CONFIG);
     if (empowerBonus > 0) pawnEl.classList.add("is-empowered");
@@ -6665,14 +7398,38 @@
   function makeTokenElement(token) {
     const definition = CONFIG.tokens[token.type];
     const tokenEl = make("span", `action-token player-${token.owner}`);
+    tokenEl.dataset.pieceId = token.id;
     if (token.consumed) tokenEl.classList.add("is-consumed");
     else if (definition.passive) tokenEl.classList.add("is-passive");
     tokenEl.setAttribute("aria-hidden", "true");
     tokenEl.innerHTML = TOKEN_ICONS[token.type];
     return tokenEl;
   }
+  function makeZoneOverlay(zoneIndex) {
+    const coords = getZoneCoords(zoneIndex, CONFIG);
+    const overlay = make("div", "zone-overlay");
+    overlay.dataset.zoneIndex = String(zoneIndex);
+    overlay.setAttribute("aria-hidden", "true");
+    if (!coords) return overlay;
+    const zoneSize = Math.max(1, Math.floor(CONFIG.zones.size));
+    overlay.style.gridRow = `${coords.row * zoneSize + 2} / span ${zoneSize}`;
+    overlay.style.gridColumn = `${coords.col * zoneSize + 2} / span ${zoneSize}`;
+    const controller = getZoneController(game, zoneIndex, CONFIG);
+    overlay.dataset.controller = controller ?? "none";
+    const value = Math.max(0, Math.round(getZoneValue(game, zoneIndex, CONFIG)));
+    const previousValue = zoneBonusPops.get(zoneIndex);
+    if (previousValue !== void 0) overlay.classList.add("has-new-circles");
+    const circle = make("span", "zone-circle");
+    circle.dataset.points = String(value);
+    if (value >= 10) circle.classList.add("has-wide-label");
+    if (previousValue !== void 0) circle.classList.add("is-pop");
+    circle.appendChild(make("span", "zone-circle-label", String(value)));
+    overlay.appendChild(circle);
+    return overlay;
+  }
   function renderBoard(view) {
     const size = CONFIG.boardSize;
+    const highlight = lastComputerMove;
     const fragment = document.createDocumentFragment();
     for (let gridRow = 0; gridRow < size + 2; gridRow += 1) {
       for (let gridCol = 0; gridCol < size + 2; gridCol += 1) {
@@ -6681,6 +7438,8 @@
         if (onTopOrBottomEdge && onLeftOrRightEdge) {
           const corner = make("div", "corner-cell");
           corner.setAttribute("aria-hidden", "true");
+          corner.style.gridRow = String(gridRow + 1);
+          corner.style.gridColumn = String(gridCol + 1);
           fragment.appendChild(corner);
           continue;
         }
@@ -6710,6 +7469,8 @@
         const key = coordKey(coord);
         const cell = make("button", "cell");
         cell.type = "button";
+        cell.style.gridRow = String(gridRow + 1);
+        cell.style.gridColumn = String(gridCol + 1);
         cell.dataset.cellKey = key;
         cell.dataset.row = String(coord.row);
         cell.dataset.col = String(coord.col);
@@ -6739,8 +7500,37 @@
         cell.setAttribute("aria-label", cellAriaLabel(coord, kind, zone, pawn, placedToken));
         if (pawn) cell.appendChild(makePawnElement(pawn));
         if (placedToken) cell.appendChild(makeTokenElement(placedToken));
+        if (highlight?.fromCells.has(key)) {
+          const mark = make("span", "last-move-mark is-from");
+          mark.setAttribute("aria-hidden", "true");
+          cell.appendChild(mark);
+        }
+        if (highlight?.toCells.has(key)) {
+          const mark = make("span", "last-move-mark is-to");
+          mark.setAttribute("aria-hidden", "true");
+          cell.appendChild(mark);
+        }
         fragment.appendChild(cell);
       }
+    }
+    const zoneCount = getZoneCount(CONFIG);
+    const zoneSize = Math.max(1, Math.floor(CONFIG.zones.size));
+    const zoneGrid = Math.max(1, Math.ceil(size / zoneSize));
+    for (let boundary = 1; boundary < zoneGrid; boundary += 1) {
+      const line = boundary * zoneSize + 2;
+      const vertical = make("div", "zone-divider is-vertical");
+      vertical.setAttribute("aria-hidden", "true");
+      vertical.style.gridRow = `2 / span ${size}`;
+      vertical.style.gridColumn = `${line} / span 1`;
+      fragment.appendChild(vertical);
+      const horizontal = make("div", "zone-divider is-horizontal");
+      horizontal.setAttribute("aria-hidden", "true");
+      horizontal.style.gridRow = `${line} / span 1`;
+      horizontal.style.gridColumn = `2 / span ${size}`;
+      fragment.appendChild(horizontal);
+    }
+    for (let zoneIndex = 0; zoneIndex < zoneCount; zoneIndex += 1) {
+      fragment.appendChild(makeZoneOverlay(zoneIndex));
     }
     board.replaceChildren(fragment);
   }
@@ -6749,8 +7539,161 @@
     if (playContext.kind === "online" && playContext.side !== game.currentPlayer) {
       return `Waiting for ${playerLabel(game.currentPlayer)}\u2026`;
     }
-    if (playContext.kind === "online") return "Your turn \u2014 tap a pawn, token, or hand token.";
+    if (playContext.kind === "solo" && (computerThinking || playContext.computerSide === game.currentPlayer)) {
+      return "Computer is thinking\u2026";
+    }
+    if (playContext.kind === "online" || playContext.kind === "solo") {
+      return "Your turn \u2014 tap a pawn, token, or hand token.";
+    }
     return "Tap a pawn, token, or hand token.";
+  }
+  function syncScoreDisplayFromGame() {
+    displayScores = { top: game.scores.top, bottom: game.scores.bottom };
+    displayRound = game.round;
+  }
+  function renderScoreboard() {
+    topScoreValue.textContent = String(displayScores.top);
+    bottomScoreValue.textContent = String(displayScores.bottom);
+    roundValue.textContent = String(displayRound);
+    const target = CONFIG.zones.winScore;
+    topScoreChip.setAttribute(
+      "aria-label",
+      `${playerLabel("top")} score: ${displayScores.top} of ${target}`
+    );
+    bottomScoreChip.setAttribute(
+      "aria-label",
+      `${playerLabel("bottom")} score: ${displayScores.bottom} of ${target}`
+    );
+    roundChip.setAttribute("aria-label", `Round ${displayRound}`);
+  }
+  function bumpScoreChip(player) {
+    const chip = player === "top" ? topScoreChip : bottomScoreChip;
+    chip.classList.remove("is-bumped");
+    void chip.offsetWidth;
+    chip.classList.add("is-bumped");
+  }
+  function setScoringLock(locked) {
+    scoringActive = locked;
+    app.classList.toggle("is-scoring", locked);
+  }
+  function clearScoringTimer() {
+    if (scoringTimer !== void 0) {
+      window.clearTimeout(scoringTimer);
+      scoringTimer = void 0;
+    }
+  }
+  function stopScoringSequence() {
+    scoringToken += 1;
+    clearScoringTimer();
+    setScoringLock(false);
+    board.querySelectorAll(".zone-overlay.is-scoring").forEach((element) => element.classList.remove("is-scoring"));
+    board.querySelectorAll(".zone-circle.is-lit").forEach((element) => element.classList.remove("is-lit"));
+  }
+  function clearZoneBonusPopTimer() {
+    if (zoneBonusPopTimer !== void 0) {
+      window.clearTimeout(zoneBonusPopTimer);
+      zoneBonusPopTimer = void 0;
+    }
+  }
+  function clearZoneBonusPopClasses() {
+    board.querySelectorAll(".zone-circle.is-pop").forEach((element) => element.classList.remove("is-pop"));
+    board.querySelectorAll(".zone-overlay.has-new-circles").forEach((element) => element.classList.remove("has-new-circles"));
+  }
+  function updateZoneBonusPops(before, after) {
+    clearZoneBonusPopTimer();
+    clearZoneBonusPopClasses();
+    zoneBonusPops = /* @__PURE__ */ new Map();
+    const count = getZoneCount(CONFIG);
+    for (let zoneIndex = 0; zoneIndex < count; zoneIndex += 1) {
+      if ((after.zoneBonuses[zoneIndex] ?? 0) > (before.zoneBonuses[zoneIndex] ?? 0)) {
+        zoneBonusPops.set(
+          zoneIndex,
+          Math.max(0, Math.round(getZoneValue(before, zoneIndex, CONFIG)))
+        );
+      }
+    }
+    if (zoneBonusPops.size > 0) {
+      zoneBonusPopTimer = window.setTimeout(() => {
+        zoneBonusPopTimer = void 0;
+        zoneBonusPops = /* @__PURE__ */ new Map();
+        clearZoneBonusPopClasses();
+      }, CONFIG.ui.killBonusPopMs);
+    }
+  }
+  function cancelScoringAnimation() {
+    stopScoringSequence();
+    clearZoneBonusPopTimer();
+    zoneBonusPops = /* @__PURE__ */ new Map();
+    clearZoneBonusPopClasses();
+    syncScoreDisplayFromGame();
+  }
+  function startScoringAnimation(event, onDone) {
+    stopScoringSequence();
+    const token = ++scoringToken;
+    setScoringLock(true);
+    const awards = event.awards.filter((award) => award.winner !== null && award.points > 0);
+    const finish = () => {
+      if (token !== scoringToken) return;
+      scoringTimer = void 0;
+      board.querySelectorAll(".zone-overlay.is-scoring").forEach((element) => element.classList.remove("is-scoring"));
+      board.querySelectorAll(".zone-circle.is-lit").forEach((element) => element.classList.remove("is-lit"));
+      setScoringLock(false);
+      displayScores = { top: game.scores.top, bottom: game.scores.bottom };
+      displayRound = game.winner === null ? game.round : event.round;
+      render();
+      onDone();
+    };
+    function scheduleZone(index) {
+      if (token !== scoringToken) return;
+      if (index >= awards.length) {
+        scoringTimer = window.setTimeout(finish, CONFIG.ui.scoringFinishDelayMs);
+        return;
+      }
+      const delay = index === 0 ? CONFIG.ui.scoringStartDelayMs : CONFIG.ui.scoringZoneDelayMs;
+      scoringTimer = window.setTimeout(() => beginZone(index), delay);
+    }
+    function beginZone(index) {
+      if (token !== scoringToken) return;
+      const award = awards[index];
+      if (!award) {
+        scheduleZone(index + 1);
+        return;
+      }
+      const overlay = board.querySelector(
+        `.zone-overlay[data-zone-index="${award.zoneIndex}"]`
+      );
+      overlay?.classList.add("is-scoring");
+      const points = Math.max(0, Math.round(award.points));
+      const zoneWinner = award.winner;
+      let lit = 0;
+      function lightNext() {
+        if (token !== scoringToken) return;
+        if (lit >= points) {
+          scoringTimer = window.setTimeout(() => {
+            if (token !== scoringToken) return;
+            overlay?.classList.remove("is-scoring");
+            overlay?.querySelectorAll(".zone-circle.is-lit").forEach((element) => element.classList.remove("is-lit"));
+            scheduleZone(index + 1);
+          }, CONFIG.ui.scoringZoneHoldMs);
+          return;
+        }
+        const circle = overlay?.querySelector(".zone-circle");
+        if (circle) {
+          circle.classList.remove("is-lit");
+          void circle.offsetWidth;
+          circle.classList.add("is-lit");
+        }
+        if (zoneWinner) {
+          displayScores[zoneWinner] += 1;
+          renderScoreboard();
+          bumpScoreChip(zoneWinner);
+        }
+        lit += 1;
+        scoringTimer = window.setTimeout(lightNext, CONFIG.ui.scoringCircleDelayMs);
+      }
+      lightNext();
+    }
+    scheduleZone(0);
   }
   function renderHud(view) {
     const current = game.currentPlayer;
@@ -6774,7 +7717,12 @@
       pips.appendChild(pip);
     }
     movesPips.replaceChildren(pips);
-    if (game.winner !== null) {
+    renderScoreboard();
+    if (scoringActive) {
+      hintText.textContent = "Scoring the round\u2026";
+      hintText.classList.remove("is-instruction");
+      cancelBtn.hidden = true;
+    } else if (game.winner !== null) {
       hintText.textContent = "Game over.";
       hintText.classList.remove("is-instruction");
       cancelBtn.hidden = true;
@@ -6787,14 +7735,19 @@
       hintText.classList.remove("is-instruction");
       cancelBtn.hidden = true;
     }
-    undoBtn.disabled = !hasUndoAvailable() || guestIsWaiting();
-    resetBtn.disabled = guestIsWaiting();
+    undoBtn.disabled = scoringActive || !hasUndoAvailable() || guestIsWaiting();
+    resetBtn.disabled = scoringActive || guestIsWaiting();
   }
   function renderHand(player) {
     const section = player === "top" ? topHandSection : bottomHandSection;
     const list = player === "top" ? topHand : bottomHand;
-    const isActivePlayer = game.winner === null && game.currentPlayer === player;
-    const canPick = isActivePlayer && (playContext.kind !== "online" || playContext.side === player && !guestIsWaiting());
+    const isActivePlayer = game.winner === null && !scoringActive && game.currentPlayer === player;
+    let canPick = isActivePlayer;
+    if (playContext.kind === "online") {
+      canPick = canPick && playContext.side === player && !guestIsWaiting();
+    } else if (playContext.kind === "solo") {
+      canPick = canPick && playContext.humanSide === player && !computerThinking;
+    }
     section.classList.toggle("is-active", isActivePlayer);
     const handTokens = game.tokens.filter(
       (token) => token.owner === player && token.location === "hand"
@@ -6849,6 +7802,8 @@
     ];
     if (playContext.kind === "online") {
       bannerParts.push(player === playContext.side ? "Your move" : "Opponent's move");
+    } else if (playContext.kind === "solo") {
+      bannerParts.push(player === playContext.humanSide ? "Your move" : "Computer's move");
     }
     turnBannerSub.textContent = bannerParts.join(" \xB7 ");
     turnBanner.setAttribute("aria-hidden", "false");
@@ -7039,7 +7994,15 @@
       let detail;
       let disabled = false;
       if (preview.effect === "charge") {
-        detail = `Gain +${CONFIG.rules.chargeTokenGain} charges`;
+        const gain = getChargeGain(pawn, CONFIG);
+        if (gain <= 0) {
+          disabled = true;
+          detail = `Already at max (${CONFIG.rules.maxPawnCharges} charges)`;
+        } else if (gain < CONFIG.rules.chargeTokenGain) {
+          detail = `Gain +${gain} ${pluralize(gain, "charge")} \xB7 max ${CONFIG.rules.maxPawnCharges}`;
+        } else {
+          detail = `Gain +${gain} ${pluralize(gain, "charge")}`;
+        }
       } else if (preview.effect === "attack") {
         if (preview.targetPawnIds.length === 0) {
           disabled = true;
@@ -7049,14 +8012,7 @@
         }
       } else {
         const line = preview.axis ? lineName(preview.axis, tokenLineNumber(pawn, preview.axis)) : "the token's line";
-        if (preview.effect === "movement") {
-          if (preview.cells.length === 0) {
-            disabled = true;
-            detail = `Blocked on ${line}`;
-          } else {
-            detail = `Move along ${line} until blocked`;
-          }
-        } else if (pawn.charges < CONFIG.rules.splitMinCharges) {
+        if (pawn.charges < CONFIG.rules.splitMinCharges) {
           disabled = true;
           detail = `Needs ${CONFIG.rules.splitMinCharges}+ charges`;
         } else if (preview.cells.length === 0) {
@@ -7075,9 +8031,6 @@
         onSelect: () => {
           if (preview.effect === "charge") {
             performAction({ kind: "tokenActivate", pawnId: pawn.id, tokenId: token.id });
-          } else if (preview.effect === "movement") {
-            mode = { kind: "tokenMoveLine", pawnId: pawn.id, tokenId: token.id };
-            render();
           } else if (preview.effect === "split") {
             mode = { kind: "tokenSplit", pawnId: pawn.id, tokenId: token.id };
             render();
@@ -7088,22 +8041,12 @@
         }
       });
     }
-    const stepCost = CONFIG.rules.pawnMoveChargeCost;
     const stepTargets = getRegularMoveTargets(game, pawn.id, CONFIG);
-    const minCharges = stepCost + (CONFIG.rules.allowLastChargeMove ? 0 : 1);
-    let stepDetail;
-    let stepDisabled = false;
-    if (stepTargets.length === 0) {
-      stepDisabled = true;
-      stepDetail = pawn.charges < minCharges ? `Needs ${minCharges}+ charges` : "No free adjacent cell";
-    } else if (CONFIG.rules.allowLastChargeMove && pawn.charges - stepCost <= 0) {
-      stepDetail = "Spends last charge \xB7 pawn is removed";
-    } else {
-      stepDetail = `Costs ${stepCost} ${pluralize(stepCost, "charge")} \xB7 adjacent cell`;
-    }
+    const stepDisabled = stepTargets.length === 0;
+    const stepDetail = stepDisabled ? "No legal pawn move" : "Any free cell in 8 directions \xB7 no charge cost";
     items.push({
       icon: ICONS.step,
-      label: "Step 1 cell",
+      label: "Move pawn",
       detail: stepDetail,
       owner: pawn.owner,
       disabled: stepDisabled,
@@ -7235,6 +8178,10 @@
   function openGameOverModal(winner) {
     const content = make("div", "modal-content");
     const isDraw = winner === "draw";
+    const topAlive = game.pawns.some((pawn) => pawn.owner === "top");
+    const bottomAlive = game.pawns.some((pawn) => pawn.owner === "bottom");
+    const bothAlive = topAlive && bottomAlive;
+    const scoreTieDraw = isDraw && bothAlive && game.scores.top >= CONFIG.zones.winScore && game.scores.bottom >= CONFIG.zones.winScore && game.scores.top === game.scores.bottom;
     const emblem = make("div", `modal-emblem${isDraw ? " is-draw" : ` player-${winner}`}`);
     if (isDraw) {
       emblem.append(
@@ -7247,10 +8194,12 @@
       icon.setAttribute("aria-hidden", "true");
       emblem.appendChild(icon);
     }
-    const titleText = isDraw ? "Stalemate" : `${playerLabel(winner)} wins`;
+    const solo = playContext.kind === "solo" ? playContext : null;
+    const humanWon = solo !== null && !isDraw && winner === solo.humanSide;
+    const titleText = isDraw ? scoreTieDraw ? "Draw" : "Stalemate" : solo !== null ? humanWon ? "You win" : `${AI_CONFIG.label} wins` : `${playerLabel(winner)} wins`;
     const kickerText = isDraw ? "Draw" : "Game over";
     const title = make("h2", `modal-title${isDraw ? "" : ` player-${winner}`}`, titleText);
-    const text = isDraw ? `No legal manoeuvre remains for ${playerLabel(otherPlayer(game.currentPlayer))}.` : `${playerLabel(otherPlayer(winner))} has no pawns left.`;
+    const text = isDraw ? !topAlive && !bottomAlive ? "Both armies were destroyed." : scoreTieDraw ? `Scores are level at ${game.scores.top}.` : `No legal manoeuvre remains for ${playerLabel(otherPlayer(game.currentPlayer))}.` : bothAlive ? solo !== null ? humanWon ? `You reached ${game.scores[winner]} points.` : `${AI_CONFIG.label} reached ${game.scores[winner]} points.` : `${playerLabel(winner)} reached ${game.scores[winner]} points.` : solo !== null ? humanWon ? `${AI_CONFIG.label} has no pawns left.` : "You have no pawns left." : `${playerLabel(otherPlayer(winner))} has no pawns left.`;
     content.append(
       emblem,
       make("span", "modal-kicker", kickerText),
@@ -7268,7 +8217,7 @@
       makeButton("btn btn-ghost", "Back to menu", () => leaveCurrentSession())
     );
     content.appendChild(actions);
-    const label = isDraw ? "Draw \u2014 stalemate" : `Game over \u2014 ${playerLabel(winner)} wins`;
+    const label = isDraw ? scoreTieDraw ? "Draw \u2014 score tie" : "Draw \u2014 stalemate" : `Game over \u2014 ${titleText}`;
     openModal(content, { dismissible: false, label });
   }
   function clearInviteQuery() {
@@ -7291,6 +8240,12 @@
     if (playContext.kind === "local") {
       onlineBar.dataset.mode = "local";
       onlineLabel.textContent = "Local mode \xB7 pass & play";
+      leaveMatchBtn.textContent = "Menu";
+      return;
+    }
+    if (playContext.kind === "solo") {
+      onlineBar.dataset.mode = "solo";
+      onlineLabel.textContent = `Single player \xB7 you are ${playerLabel(playContext.humanSide)}`;
       leaveMatchBtn.textContent = "Menu";
       return;
     }
@@ -7393,6 +8348,7 @@
   }
   function showHome(options = {}) {
     cancelPendingSetup();
+    cancelComputerMove();
     waitingForHost = false;
     playContext = { kind: "home" };
     renderSessionBar();
@@ -7410,7 +8366,7 @@
       make(
         "p",
         "modal-text",
-        "Play locally on one phone, or start an online match and send the code to a friend."
+        "Play against the computer, share one phone with a friend, or start an online match."
       )
     );
     if (options.notice) {
@@ -7418,7 +8374,12 @@
     }
     const actions = make("div", "home-actions");
     actions.appendChild(
-      makeButton("btn btn-primary", "Create online match", () => {
+      makeButton("btn btn-primary", "Play against computer", () => {
+        startSoloGame();
+      })
+    );
+    actions.appendChild(
+      makeButton("btn btn-secondary", "Create online match", () => {
         void createOnlineMatch();
       })
     );
@@ -7461,6 +8422,7 @@
   }
   function startLocalGame() {
     cancelPendingSetup();
+    cancelComputerMove();
     waitingForHost = false;
     onlineCanUndo = false;
     mode = null;
@@ -7471,9 +8433,33 @@
     hideTurnBanner();
     history = [];
     game = createInitialState(CONFIG);
+    cancelScoringAnimation();
     clearInviteQuery();
     render();
     showTurnBanner(game.currentPlayer);
+  }
+  function startSoloGame() {
+    cancelPendingSetup();
+    cancelComputerMove();
+    waitingForHost = false;
+    onlineCanUndo = false;
+    mode = null;
+    playContext = {
+      kind: "solo",
+      humanSide: SOLO_HUMAN_SIDE,
+      computerSide: otherPlayer(SOLO_HUMAN_SIDE)
+    };
+    closePopover();
+    closeModal();
+    clearToast();
+    hideTurnBanner();
+    history = [];
+    game = createInitialState(CONFIG);
+    cancelScoringAnimation();
+    clearInviteQuery();
+    render();
+    showTurnBanner(game.currentPlayer);
+    scheduleComputerMoveIfNeeded();
   }
   function showHostLobby(host) {
     const inviteUrl = buildInviteUrl(window.location.href, host.code);
@@ -7524,6 +8510,7 @@
   }
   function startHostSession(host) {
     pendingHost = null;
+    cancelComputerMove();
     closePopover();
     closeModal();
     clearToast();
@@ -7533,6 +8520,7 @@
     onlineCanUndo = false;
     history = [];
     game = createInitialState(CONFIG);
+    cancelScoringAnimation();
     playContext = {
       kind: "online",
       role: "host",
@@ -7552,6 +8540,7 @@
     showTurnBanner(game.currentPlayer);
   }
   function startGuestSession(link, welcome) {
+    cancelComputerMove();
     closePopover();
     closeModal();
     clearToast();
@@ -7561,6 +8550,7 @@
     history = [];
     onlineCanUndo = welcome.canUndo;
     game = welcome.state;
+    cancelScoringAnimation();
     playContext = {
       kind: "online",
       role: "guest",
@@ -7667,10 +8657,11 @@
     openModal(content, { dismissible: true, label: "Leave match" });
   }
   function openLocalLeaveConfirm() {
-    if (modalOpen || playContext.kind !== "local") return;
+    if (modalOpen || playContext.kind !== "local" && playContext.kind !== "solo") return;
+    const solo = playContext.kind === "solo";
     const content = make("div", "modal-content");
     content.append(
-      make("span", "modal-kicker", "Local mode"),
+      make("span", "modal-kicker", solo ? "Single player" : "Local mode"),
       make("h2", "modal-title", "Back to menu?"),
       make("p", "modal-text", "The current board and undo history will be lost.")
     );
@@ -7684,6 +8675,7 @@
   }
   function leaveCurrentSession() {
     const context = playContext;
+    cancelComputerMove();
     playContext = { kind: "home" };
     waitingForHost = false;
     onlineCanUndo = false;
@@ -7700,6 +8692,7 @@
     hideTurnBanner();
     history = [];
     game = createInitialState(CONFIG);
+    cancelScoringAnimation();
     cancelPendingSetup();
     render();
     showHome();
@@ -7720,6 +8713,7 @@
     waitingForHost = false;
     mode = null;
     closePopover();
+    cancelScoringAnimation();
     render();
     openDisconnectedModal(message);
   }
@@ -7763,17 +8757,42 @@
     onlineCanUndo = message.canUndo;
     const effect = message.effect;
     if (effect.kind === "action") {
+      const before = game;
       closePopover();
       closeModal();
       clearToast();
       hideTurnBanner();
       mode = null;
       game = message.state;
+      const scoringEvent = effect.events.find(
+        (event) => event.type === "roundScored"
+      );
+      const animateScoring = scoringEvent !== void 0 && scoringEvent.awards.some((award) => award.winner !== null && award.points > 0);
+      if (animateScoring && scoringEvent) {
+        displayScores = { top: scoringEvent.scoresBefore.top, bottom: scoringEvent.scoresBefore.bottom };
+        displayRound = scoringEvent.round;
+      } else {
+        cancelScoringAnimation();
+      }
+      updateZoneBonusPops(before, game);
+      if (animateScoring && scoringEvent) {
+        startScoringAnimation(scoringEvent, () => {
+          handleResult(
+            { state: game, events: effect.events, combat: effect.combat },
+            { skipCombatToast: true }
+          );
+        });
+      }
       render();
-      handleResult({ state: game, events: effect.events, combat: effect.combat });
+      if (animateScoring && scoringEvent) {
+        if (effect.combat) showCombatToast(effect.combat);
+      } else {
+        handleResult({ state: game, events: effect.events, combat: effect.combat });
+      }
       return;
     }
     game = message.state;
+    cancelScoringAnimation();
     closePopover();
     hideTurnBanner();
     mode = null;
@@ -7791,7 +8810,7 @@
       render();
     }
   }
-  function handleResult(result) {
+  function handleResult(result, options = {}) {
     const turnStarted = result.events.find(
       (event) => event.type === "turnStarted"
     );
@@ -7802,7 +8821,7 @@
       openGameOverModal(result.state.winner);
       return;
     }
-    if (result.combat) {
+    if (!options.skipCombatToast && result.combat) {
       showCombatToast(result.combat);
     } else if (autoPassed) {
       showToast(
@@ -7812,16 +8831,189 @@
     }
     if (turnStarted) showTurnBanner(turnStarted.player);
   }
+  function buildComputerMoveHighlight(action, before, after) {
+    const fromCells = /* @__PURE__ */ new Set();
+    const toCells = /* @__PURE__ */ new Set();
+    const slides = [];
+    let description = "Computer made a manoeuvre.";
+    const addTokenCell = (token, cells) => {
+      const coord = token ? tokenCoord(token) : null;
+      if (coord) cells.add(coordKey(coord));
+    };
+    switch (action.kind) {
+      case "pawnMove": {
+        const pawn = findPawn(before, action.pawnId);
+        if (pawn) {
+          const fromKey = coordKey(pawn);
+          fromCells.add(fromKey);
+          slides.push({ pieceId: pawn.id, kind: "pawn", fromKey });
+        }
+        toCells.add(coordKey(action.to));
+        description = "Computer moved a pawn.";
+        break;
+      }
+      case "tokenActivate": {
+        const pawn = findPawn(before, action.pawnId);
+        const token = findToken(before, action.tokenId);
+        const tokenName = token ? CONFIG.tokens[token.type].name : "";
+        if (pawn) fromCells.add(coordKey(pawn));
+        addTokenCell(token, toCells);
+        if (token?.type === "charge") {
+          description = "Computer used Charge on a pawn.";
+        } else if (token?.type === "split") {
+          if (action.to) toCells.add(coordKey(action.to));
+          description = "Computer split a pawn.";
+        } else if (token?.type === "attack") {
+          const target = (action.targetPawnId ? findPawn(before, action.targetPawnId) : void 0) ?? (action.targetPawnId ? findPawn(after, action.targetPawnId) : void 0);
+          if (target) toCells.add(coordKey(target));
+          description = "Computer attacked with a pawn.";
+        } else {
+          description = tokenName ? `Computer used ${tokenName}.` : "Computer activated a token.";
+        }
+        break;
+      }
+      case "tokenPlace": {
+        const token = findToken(before, action.tokenId) ?? findToken(after, action.tokenId);
+        const tokenName = token ? CONFIG.tokens[token.type].name : "";
+        toCells.add(coordKey(action.to));
+        description = tokenName ? `Computer placed ${articleFor(tokenName)} ${tokenName} token.` : "Computer placed a token.";
+        break;
+      }
+      case "tokenStep": {
+        const token = findToken(before, action.tokenId);
+        const coord = token ? tokenCoord(token) : null;
+        if (token && coord) {
+          const fromKey = coordKey(coord);
+          fromCells.add(fromKey);
+          slides.push({ pieceId: token.id, kind: "token", fromKey });
+        }
+        toCells.add(coordKey(action.to));
+        const tokenName = token ? CONFIG.tokens[token.type].name : "";
+        description = tokenName ? `Computer moved ${articleFor(tokenName)} ${tokenName} token.` : "Computer moved a token.";
+        break;
+      }
+      case "tokenFlip": {
+        const token = findToken(before, action.tokenId) ?? findToken(after, action.tokenId);
+        addTokenCell(token, toCells);
+        const tokenName = token ? CONFIG.tokens[token.type].name : "";
+        description = tokenName ? `Computer flipped ${articleFor(tokenName)} ${tokenName} token.` : "Computer flipped a token.";
+        break;
+      }
+      case "tokenSwap": {
+        for (const tokenId of [action.tokenId, action.withTokenId]) {
+          const token = findToken(before, tokenId);
+          const coord = token ? tokenCoord(token) : null;
+          if (!token || !coord) continue;
+          const fromKey = coordKey(coord);
+          toCells.add(fromKey);
+          slides.push({ pieceId: token.id, kind: "token", fromKey });
+        }
+        description = "Computer inverted two tokens.";
+        break;
+      }
+    }
+    return { fromCells, toCells, slides, description };
+  }
+  function clearComputerMoveHighlight() {
+    if (lastComputerMoveTimer !== void 0) {
+      window.clearTimeout(lastComputerMoveTimer);
+      lastComputerMoveTimer = void 0;
+    }
+    lastComputerMove = null;
+  }
+  function startComputerMoveHighlight(highlight) {
+    clearComputerMoveHighlight();
+    lastComputerMove = highlight;
+    lastComputerMoveTimer = window.setTimeout(() => {
+      lastComputerMoveTimer = void 0;
+      lastComputerMove = null;
+      if (!scoringActive) render();
+    }, CONFIG.ui.computerMoveHighlightMs);
+  }
+  function animateComputerMoveSlides(highlight) {
+    if (highlight.slides.length === 0) return;
+    if (window.matchMedia("(prefers-reduced-motion: reduce)").matches) return;
+    for (const slide of highlight.slides) {
+      const pieceSelector = slide.kind === "pawn" ? ".pawn" : ".action-token";
+      const piece = board.querySelector(
+        `${pieceSelector}[data-piece-id="${slide.pieceId}"]`
+      );
+      const fromCell = board.querySelector(
+        `.cell[data-cell-key="${slide.fromKey}"]`
+      );
+      const toCell = piece?.closest(".cell") ?? null;
+      if (!piece || !fromCell || !toCell) continue;
+      if (typeof piece.animate !== "function") continue;
+      const dx = fromCell.offsetLeft - toCell.offsetLeft;
+      const dy = fromCell.offsetTop - toCell.offsetTop;
+      if (dx === 0 && dy === 0) continue;
+      piece.animate(
+        [{ translate: `${dx}px ${dy}px` }, { translate: "0px 0px" }],
+        { duration: 280, easing: "cubic-bezier(0.22, 0.8, 0.3, 1)" }
+      );
+    }
+  }
+  function cancelComputerMove() {
+    if (computerTimer !== void 0) {
+      window.clearTimeout(computerTimer);
+      computerTimer = void 0;
+    }
+    computerToken += 1;
+    computerThinking = false;
+    clearComputerMoveHighlight();
+  }
+  function scheduleComputerMoveIfNeeded(delayMs = AI_CONFIG.moveDelayMs) {
+    if (playContext.kind !== "solo") return;
+    if (scoringActive) return;
+    if (game.winner !== null) return;
+    if (game.currentPlayer !== playContext.computerSide) return;
+    if (computerTimer !== void 0) return;
+    const token = ++computerToken;
+    computerThinking = true;
+    render();
+    const run = () => {
+      computerTimer = void 0;
+      if (token !== computerToken) return;
+      if (playContext.kind !== "solo" || scoringActive || game.winner !== null || game.currentPlayer !== playContext.computerSide) {
+        computerThinking = false;
+        render();
+        return;
+      }
+      if (modalOpen) {
+        computerTimer = window.setTimeout(run, AI_CONFIG.moveDelayMs);
+        return;
+      }
+      const result = chooseComputerMove(game, CONFIG, {
+        maxDepth: AI_CONFIG.maxDepth,
+        timeBudgetMs: AI_CONFIG.timeBudgetMs,
+        temperature: AI_CONFIG.temperature,
+        weights: AI_CONFIG.weights
+      });
+      if (token !== computerToken) return;
+      computerThinking = false;
+      if (!result.move) {
+        render();
+        return;
+      }
+      performAction(result.move, { fromComputer: true });
+    };
+    computerTimer = window.setTimeout(run, delayMs);
+  }
   function performAction(action, options = {}) {
     const fromRemote = options.fromRemote === true;
+    const fromComputer = options.fromComputer === true;
     const context = playContext;
-    if (!fromRemote) {
+    if (scoringActive) return;
+    if (!fromRemote && !fromComputer) {
       if (modalOpen || game.winner !== null) return;
       if (context.kind === "online" && context.side !== game.currentPlayer) {
         showToast(`Waiting for ${playerLabel(game.currentPlayer)}\u2026`, { kind: "info" });
         return;
       }
       if (context.kind === "online" && waitingForHost) return;
+      if (context.kind === "solo" && (context.humanSide !== game.currentPlayer || computerThinking)) {
+        return;
+      }
       if (context.kind === "online" && context.role === "guest") {
         waitingForHost = true;
         closePopover();
@@ -7846,6 +9038,8 @@
             effect: { kind: "sync" }
           });
         }
+      } else if (fromComputer) {
+        showToast("The computer could not make a move.", { kind: "error" });
       } else {
         showToast(result.error, { kind: "error" });
       }
@@ -7853,7 +9047,8 @@
     }
     closePopover();
     if (fromRemote) closeModal();
-    clearToast();
+    const keepCombatToast = fromComputer && toastHost.querySelector(".toast-combat") !== null;
+    if (!keepCombatToast) clearToast();
     hideTurnBanner();
     mode = null;
     waitingForHost = false;
@@ -7862,11 +9057,59 @@
     if (history.length > CONFIG.ui.historyLimit) {
       history.splice(0, history.length - CONFIG.ui.historyLimit);
     }
+    const scoringEvent = result.events.find(
+      (event) => event.type === "roundScored"
+    );
+    const animateScoring = scoringEvent !== void 0 && scoringEvent.awards.some((award) => award.winner !== null && award.points > 0);
+    if (animateScoring && scoringEvent) {
+      displayScores = {
+        top: scoringEvent.scoresBefore.top,
+        bottom: scoringEvent.scoresBefore.bottom
+      };
+      displayRound = scoringEvent.round;
+    } else {
+      syncScoreDisplayFromGame();
+    }
+    updateZoneBonusPops(before, game);
+    let shownComputerMove = null;
+    if (fromComputer) {
+      if (result.state.winner === null) {
+        shownComputerMove = buildComputerMoveHighlight(action, before, result.state);
+        startComputerMoveHighlight(shownComputerMove);
+      } else {
+        clearComputerMoveHighlight();
+      }
+    } else {
+      clearComputerMoveHighlight();
+    }
+    const nextComputerDelay = fromComputer ? CONFIG.ui.computerMoveHighlightMs : AI_CONFIG.moveDelayMs;
+    if (animateScoring && scoringEvent) {
+      startScoringAnimation(scoringEvent, () => {
+        handleResult(result, { skipCombatToast: true });
+        scheduleComputerMoveIfNeeded(nextComputerDelay);
+      });
+    }
     render();
-    handleResult(result);
     broadcastHostState({ kind: "action", events: result.events, combat: result.combat });
+    if (shownComputerMove) {
+      const autoPassed = result.events.some((event) => event.type === "autoPassed");
+      if (result.combat === null && !autoPassed && toastHost.childElementCount === 0) {
+        showToast(shownComputerMove.description, {
+          kind: "info",
+          durationMs: CONFIG.ui.computerMoveHighlightMs
+        });
+      }
+      animateComputerMoveSlides(shownComputerMove);
+    }
+    if (animateScoring && scoringEvent) {
+      if (result.combat) showCombatToast(result.combat);
+    } else {
+      handleResult(result);
+      scheduleComputerMoveIfNeeded(nextComputerDelay);
+    }
   }
   function resetGame() {
+    if (scoringActive) return;
     const context = playContext;
     if (context.kind === "online" && context.role === "guest") {
       if (waitingForHost) return;
@@ -7880,6 +9123,7 @@
       context.link.send({ t: "reset" });
       return;
     }
+    cancelComputerMove();
     closePopover();
     closeModal();
     clearToast();
@@ -7889,11 +9133,14 @@
     onlineCanUndo = false;
     history = [];
     game = createInitialState(CONFIG);
+    cancelScoringAnimation();
     render();
     showTurnBanner(game.currentPlayer);
     broadcastHostState({ kind: "reset" });
+    scheduleComputerMoveIfNeeded();
   }
   function undoLast() {
+    if (scoringActive) return;
     const context = playContext;
     if (context.kind === "online" && context.role === "guest") {
       if (waitingForHost || !onlineCanUndo) return;
@@ -7907,6 +9154,26 @@
       context.link.send({ t: "undo" });
       return;
     }
+    if (context.kind === "solo") {
+      cancelComputerMove();
+      if (history.length === 0) return;
+      let previous2 = history.pop();
+      while (history.length > 0 && previous2 !== void 0 && !(previous2.currentPlayer === context.humanSide && previous2.manoeuvresLeft === CONFIG.rules.manoeuvresPerTurn && previous2.winner === null)) {
+        previous2 = history.pop();
+      }
+      if (!previous2) return;
+      closePopover();
+      closeModal();
+      clearToast();
+      hideTurnBanner();
+      mode = null;
+      game = previous2;
+      cancelScoringAnimation();
+      render();
+      showToast("Turn rolled back.", { kind: "info" });
+      scheduleComputerMoveIfNeeded();
+      return;
+    }
     const previous = history.pop();
     if (!previous) return;
     closePopover();
@@ -7915,12 +9182,13 @@
     hideTurnBanner();
     mode = null;
     game = previous;
+    cancelScoringAnimation();
     render();
     showToast("Manoeuvre undone.", { kind: "info" });
     broadcastHostState({ kind: "undo" });
   }
   function cancelMode() {
-    if (mode === null) return;
+    if (mode === null || scoringActive) return;
     mode = null;
     hideTurnBanner();
     render();
@@ -7929,8 +9197,11 @@
     showToast("Choose a highlighted option.", { kind: "error" });
   }
   function selectHandToken(token) {
-    if (modalOpen || game.winner !== null) return;
+    if (modalOpen || scoringActive || game.winner !== null) return;
     if (playContext.kind === "online" && (playContext.side !== game.currentPlayer || waitingForHost)) {
+      return;
+    }
+    if (playContext.kind === "solo" && (playContext.humanSide !== game.currentPlayer || computerThinking)) {
       return;
     }
     if (token.owner !== game.currentPlayer) return;
@@ -7951,8 +9222,11 @@
   }
   function handleHandClick(event) {
     const target = event.target;
-    if (!(target instanceof Element) || modalOpen || game.winner !== null) return;
+    if (!(target instanceof Element) || modalOpen || scoringActive || game.winner !== null) return;
     if (playContext.kind === "online" && (playContext.side !== game.currentPlayer || waitingForHost)) {
+      return;
+    }
+    if (playContext.kind === "solo" && (playContext.humanSide !== game.currentPlayer || computerThinking)) {
       return;
     }
     const button = target.closest(".hand-token");
@@ -7964,13 +9238,17 @@
   }
   function handleBoardClick(event) {
     const target = event.target;
-    if (!(target instanceof Element) || modalOpen || game.winner !== null) return;
+    if (!(target instanceof Element) || modalOpen || scoringActive || game.winner !== null) return;
     if (playContext.kind === "online") {
       if (playContext.side !== game.currentPlayer) {
         showToast(`Waiting for ${playerLabel(game.currentPlayer)}\u2026`, { kind: "info" });
         return;
       }
       if (waitingForHost) return;
+    }
+    if (playContext.kind === "solo" && (playContext.humanSide !== game.currentPlayer || computerThinking)) {
+      showToast("Computer is thinking\u2026", { kind: "info" });
+      return;
     }
     const cell = target.closest(".cell");
     if (!cell || !board.contains(cell)) return;
@@ -7991,7 +9269,6 @@
             rejectTarget();
           }
           return;
-        case "tokenMoveLine":
         case "tokenSplit":
           if (view.targetCells.has(key)) {
             performAction({
@@ -8075,16 +9352,16 @@
   }
   function bindEvents() {
     undoBtn.addEventListener("click", () => {
-      if (modalOpen || popoverOpen) return;
+      if (modalOpen || popoverOpen || scoringActive) return;
       undoLast();
     });
     resetBtn.addEventListener("click", () => {
-      if (modalOpen || popoverOpen) return;
+      if (modalOpen || popoverOpen || scoringActive) return;
       openResetConfirm();
     });
     leaveMatchBtn.addEventListener("click", () => {
-      if (modalOpen || popoverOpen) return;
-      if (playContext.kind === "local") openLocalLeaveConfirm();
+      if (modalOpen || popoverOpen || scoringActive) return;
+      if (playContext.kind === "local" || playContext.kind === "solo") openLocalLeaveConfirm();
       else openLeaveConfirm();
     });
     cancelBtn.addEventListener("click", cancelMode);
@@ -8140,6 +9417,8 @@
     resetBtn.innerHTML = ICONS.restart;
     topHandLabel.textContent = `${playerLabel("top")} hand`;
     bottomHandLabel.textContent = `${playerLabel("bottom")} hand`;
+    topScoreLabel.textContent = playerLabel("top");
+    bottomScoreLabel.textContent = playerLabel("bottom");
     topHandSection.setAttribute("aria-label", `${playerLabel("top")} player's hand`);
     bottomHandSection.setAttribute("aria-label", `${playerLabel("bottom")} player's hand`);
     bindEvents();

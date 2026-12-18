@@ -20,12 +20,20 @@ import {
   getActionCellsFor,
   getActionZone,
   getAlignedTokensForPawn,
+  getBoardZone,
+  getChargeGain,
   getCombatPower,
   getEmpowerBonus,
   getPlacementCells,
   getRegularMoveTargets,
   getSwapTargets,
   getTokenStepTargets,
+  getZoneBaseValue,
+  getZoneChargeTotals,
+  getZoneController,
+  getZoneCount,
+  getZoneIndexAt,
+  getZoneValue,
   getZoneOwner,
   hasAnyLegalAction,
   isOwnedActionCell,
@@ -106,7 +114,7 @@ test("initial setup matches the brief", () => {
   assert.equal(state.manoeuvresLeft, 2);
   assert.equal(state.winner, null);
   assert.equal(state.pawns.length, 8);
-  assert.equal(state.tokens.length, 12);
+  assert.equal(state.tokens.length, 8);
   assert.deepEqual(state.changedPawnIds, []);
 
   const topPawns = state.pawns
@@ -136,11 +144,13 @@ test("initial setup matches the brief", () => {
       .filter((t) => t.owner === owner && t.location === "hand")
       .map((t) => t.type)
       .sort();
-    assert.deepEqual(hand, ["attack", "charge", "empower", "movement", "movement", "split"]);
+    assert.deepEqual(hand, ["attack", "charge", "empower", "split"]);
   }
 
+  assert.deepEqual(Object.keys(config.tokens).sort(), ["attack", "charge", "empower", "split"]);
+
   assert.ok(state.tokens.every((t) => t.location === "hand" && !t.consumed));
-  assert.equal(new Set(state.tokens.map((t) => t.id)).size, 12);
+  assert.equal(new Set(state.tokens.map((t) => t.id)).size, 8);
   assert.equal(new Set(state.pawns.map((p) => p.id)).size, 8);
 });
 
@@ -198,7 +208,7 @@ test("tokens can only be placed on empty action cells of the current player", ()
   const { config, state } = scenario({
     pawns: [pawn("b-p", "bottom", 5, 0, 2), pawn("t-p", "top", 0, 0, 2)],
     tokens: [
-      token("b-move", "movement", "bottom", null, null),
+      token("b-move", "charge", "bottom", null, null),
       token("b-charge", "charge", "bottom", null, null),
       token("b-block", "attack", "bottom", 6, 5),
     ],
@@ -253,10 +263,10 @@ test("two manoeuvres end the turn and the next player begins with two fresh mano
   const { config, state } = scenario({
     pawns: [pawn("b-p", "bottom", 5, 0, 2), pawn("t-p", "top", 0, 0, 2)],
     tokens: [
-      token("b-1", "movement", "bottom", null, null),
-      token("b-2", "charge", "bottom", null, null),
-      token("b-3", "attack", "bottom", null, null),
-      token("t-1", "movement", "top", null, null),
+      token("b-1", "charge", "bottom", null, null),
+      token("b-2", "attack", "bottom", null, null),
+      token("b-3", "split", "bottom", null, null),
+      token("t-1", "charge", "top", null, null),
     ],
   });
 
@@ -301,30 +311,52 @@ test("two manoeuvres end the turn and the next player begins with two fresh mano
 
 // ── pawn movement ────────────────────────────────────────────────────────────
 
-test("a regular pawn move costs one charge and goes to a free cell, diagonals included", () => {
+test("a pawn moves like a queen along any distance in all eight directions, for one manoeuvre and no charges", () => {
   const { config, state } = scenario({
     pawns: [
-      pawn("b", "bottom", 3, 3, 3),
+      pawn("b", "bottom", 3, 3, 1),
       pawn("b2", "bottom", 5, 0, 2),
-      pawn("b-own-blocker", "bottom", 2, 2, 2),
-      pawn("t-blocker", "top", 2, 3, 2),
-      pawn("t2", "top", 0, 0, 2),
+      pawn("b-own-blocker", "bottom", 1, 3, 2),
+      pawn("t-blocker", "top", 3, 4, 2),
+      pawn("t2", "top", 0, 5, 2),
     ],
     tokens: [],
   });
 
   const targets = getRegularMoveTargets(state, "b", config).map(coordKey).sort();
-  assert.deepEqual(targets, ["2,4", "3,2", "3,4", "4,2", "4,3", "4,4"]);
-  assert.ok(!targets.includes("2,2"), "Own pawn blocks a cell");
-  assert.ok(!targets.includes("2,3"), "Enemy pawn blocks a cell");
+  assert.deepEqual(targets, [
+    "0,0",
+    "1,1",
+    "1,5",
+    "2,2",
+    "2,3",
+    "2,4",
+    "3,0",
+    "3,1",
+    "3,2",
+    "4,2",
+    "4,3",
+    "4,4",
+    "5,1",
+    "5,3",
+    "5,5",
+  ]);
+  assert.ok(!targets.includes("1,3"), "An own pawn blocks a cell");
+  assert.ok(!targets.includes("0,3"), "Nothing beyond the first blocker is reachable");
+  assert.ok(!targets.includes("3,4"), "An enemy pawn blocks a cell");
+  assert.ok(!targets.includes("3,5"), "Nothing beyond the first blocker is reachable");
 
   expectFail(
-    applyAction(state, { kind: "pawnMove", pawnId: "b", to: { row: 2, col: 2 } }, config),
+    applyAction(state, { kind: "pawnMove", pawnId: "b", to: { row: 1, col: 3 } }, config),
     /occupied/i,
   );
   expectFail(
-    applyAction(state, { kind: "pawnMove", pawnId: "b", to: { row: 1, col: 1 } }, config),
-    /adjacent/i,
+    applyAction(state, { kind: "pawnMove", pawnId: "b", to: { row: 4, col: 5 } }, config),
+    /row, column or diagonal/i,
+  );
+  expectFail(
+    applyAction(state, { kind: "pawnMove", pawnId: "b", to: { row: 3, col: 5 } }, config),
+    /blocks that path/i,
   );
   expectFail(
     applyAction(state, { kind: "pawnMove", pawnId: "b", to: { row: 6, col: 2 } }, config),
@@ -335,85 +367,55 @@ test("a regular pawn move costs one charge and goes to a free cell, diagonals in
     /other player/i,
   );
 
-  const moved = act(state, { kind: "pawnMove", pawnId: "b", to: { row: 4, col: 4 } }, config);
+  const moved = act(state, { kind: "pawnMove", pawnId: "b", to: { row: 0, col: 0 } }, config);
   const b = findPawn(moved.state, "b");
   assert.ok(b);
-  assert.equal(b.row, 4);
-  assert.equal(b.col, 4);
-  assert.equal(b.charges, 2);
-  assert.deepEqual(moved.state.changedPawnIds, ["b"]);
+  assert.equal(b.row, 0);
+  assert.equal(b.col, 0);
+  assert.equal(b.charges, 1, "Moving does not spend charges");
+  assert.deepEqual(moved.state.changedPawnIds, []);
   assert.equal(moved.state.currentPlayer, "bottom");
   assert.equal(moved.state.manoeuvresLeft, 1);
   assert.deepEqual(moved.events, []);
   assert.equal(moved.combat, null);
 });
 
-test("a pawn with one charge cannot take a regular step by default", () => {
+test("every pawn can move long distances regardless of its stored charges and stays on the board", () => {
   const { config, state } = scenario({
     pawns: [
       pawn("b", "bottom", 5, 2, 1),
-      pawn("b2", "bottom", 5, 4, 2),
+      pawn("b0", "bottom", 5, 4, 0),
       pawn("t", "top", 0, 0, 2),
     ],
     tokens: [],
   });
 
-  assert.deepEqual(getRegularMoveTargets(state, "b", config), []);
-  expectFail(
-    applyAction(state, { kind: "pawnMove", pawnId: "b", to: { row: 4, col: 2 } }, config),
-    /charge/i,
-  );
+  const targets = getRegularMoveTargets(state, "b", config).map(coordKey);
+  assert.ok(targets.includes("0,2"), "A one-charge pawn can cross the board");
+  assert.ok(targets.includes("3,0"), "A one-charge pawn can move several cells diagonally");
+  const emptyTargets = getRegularMoveTargets(state, "b0", config).map(coordKey);
+  assert.ok(emptyTargets.includes("0,4"), "A zero-charge pawn can also cross the board");
+
+  const weakMove = act(state, { kind: "pawnMove", pawnId: "b", to: { row: 0, col: 2 } }, config);
+  assert.equal(findPawn(weakMove.state, "b")?.charges, 1);
+  assert.ok(findPawn(weakMove.state, "b"), "A one-charge pawn is not removed after moving");
+
+  const emptyMove = act(state, { kind: "pawnMove", pawnId: "b0", to: { row: 0, col: 4 } }, config);
+  assert.ok(findPawn(emptyMove.state, "b0"), "Even a zero-charge pawn can move");
+  assert.equal(findPawn(emptyMove.state, "b0")?.charges, 0);
 });
 
-test("allowLastChargeMove lets a pawn spend its final charge and then removes it", () => {
-  const { config, state } = scenario({
-    editConfig: (c) => {
-      c.rules.allowLastChargeMove = true;
-    },
-    pawns: [
-      pawn("b", "bottom", 5, 2, 1),
-      pawn("b2", "bottom", 5, 4, 2),
-      pawn("t", "top", 0, 0, 2),
-    ],
-    tokens: [],
-  });
-
-  assert.equal(getRegularMoveTargets(state, "b", config).length, 5);
-  const res = act(state, { kind: "pawnMove", pawnId: "b", to: { row: 4, col: 2 } }, config);
-  assert.equal(findPawn(res.state, "b"), undefined);
-  assert.ok(findPawn(res.state, "b2"));
-  assert.deepEqual(res.state.changedPawnIds, []);
-  assert.equal(res.state.currentPlayer, "bottom");
-  assert.equal(res.state.manoeuvresLeft, 1);
-  assert.deepEqual(res.events, []);
-});
-
-test("spending the last pawn's final charge loses the game", () => {
-  const { config, state } = scenario({
-    editConfig: (c) => {
-      c.rules.allowLastChargeMove = true;
-    },
-    pawns: [pawn("b", "bottom", 5, 2, 1), pawn("t", "top", 0, 0, 2)],
-    tokens: [],
-  });
-
-  const res = act(state, { kind: "pawnMove", pawnId: "b", to: { row: 4, col: 2 } }, config);
-  assert.equal(res.state.winner, "top");
-  assert.deepEqual(res.events, [{ type: "gameOver", winner: "top" }]);
-  assert.equal(res.state.currentPlayer, "bottom");
-});
-
-// ── activation alignment & movement tokens ───────────────────────────────────
+// ── activation alignment & split tokens ──────────────────────────────────────
 
 test("a token can only be activated by an own pawn in line with it, and only while active", () => {
   const { config, state } = scenario({
     pawns: [pawn("b", "bottom", 3, 2, 2), pawn("t", "top", 0, 0, 2)],
     tokens: [
-      token("off-line", "movement", "bottom", 6, 3),
-      token("right-line", "movement", "bottom", 3, 6),
-      token("bottom-line", "movement", "bottom", 6, 2, true),
-      token("top-token", "movement", "top", -1, 2),
-      token("hand-token", "movement", "bottom", null, null),
+      token("off-line", "split", "bottom", 6, 3),
+      token("right-line", "split", "bottom", 3, 6),
+      token("bottom-line", "split", "bottom", 6, 2, true),
+      token("top-token", "split", "top", -1, 2),
+      token("hand-token", "split", "bottom", null, null),
     ],
   });
 
@@ -461,231 +463,30 @@ test("a token can only be activated by an own pawn in line with it, and only whi
   );
 });
 
-test("default axes: action-column tokens act on rows and action-row tokens act on columns", () => {
+test("default split axis: action-column tokens spawn along rows and action-row tokens along columns", () => {
   const config = cloneConfig();
-  assert.equal(config.rules.movementTokenAxis, "aligned");
   assert.equal(config.rules.splitTokenAxis, "aligned");
 
   const { state, config: activeConfig } = scenario({
-    pawns: [pawn("b", "bottom", 3, 2, 2), pawn("t", "top", 0, 0, 2)],
+    pawns: [pawn("b", "bottom", 3, 2, 4), pawn("t", "top", 0, 0, 2)],
     tokens: [
-      token("col-token", "movement", "bottom", 3, 6),
-      token("row-token", "movement", "bottom", 6, 2),
+      token("col-token", "split", "bottom", 3, 6),
+      token("row-token", "split", "bottom", 6, 2),
     ],
   });
 
   const colTokenPreview = getActivationTargets(state, "b", "col-token", activeConfig);
   assert.ok(colTokenPreview);
+  assert.equal(colTokenPreview.effect, "split");
   assert.equal(colTokenPreview.axis, "row");
-  assert.deepEqual(
-    colTokenPreview.cells.map(coordKey).sort(),
-    ["3,0", "3,1", "3,3", "3,4", "3,5"],
-  );
+  assert.deepEqual(colTokenPreview.cells.map(coordKey).sort(), ["3,1", "3,3"]);
 
   const rowTokenPreview = getActivationTargets(state, "b", "row-token", activeConfig);
   assert.ok(rowTokenPreview);
+  assert.equal(rowTokenPreview.effect, "split");
   assert.equal(rowTokenPreview.axis, "col");
-  assert.deepEqual(
-    rowTokenPreview.cells.map(coordKey).sort(),
-    ["0,2", "1,2", "2,2", "4,2", "5,2"],
-  );
+  assert.deepEqual(rowTokenPreview.cells.map(coordKey).sort(), ["2,2", "4,2"]);
 });
-
-const movementCases: Array<{
-  name: string;
-  mode: "action-cell" | "aligned";
-  at: [number, number];
-  axis: "row" | "col";
-  target: [number, number];
-  cells: string[];
-}> = [
-  {
-    name: "alternate mode: action-row token moves the pawn along its row",
-    mode: "action-cell",
-    at: [6, 2],
-    axis: "row",
-    target: [3, 0],
-    cells: ["3,0", "3,1", "3,3", "3,4", "3,5"],
-  },
-  {
-    name: "alternate mode: action-column token moves the pawn along its column",
-    mode: "action-cell",
-    at: [3, 6],
-    axis: "col",
-    target: [5, 2],
-    cells: ["0,2", "1,2", "2,2", "4,2", "5,2"],
-  },
-  {
-    name: "default mode: action-row token moves the pawn along its column",
-    mode: "aligned",
-    at: [6, 2],
-    axis: "col",
-    target: [5, 2],
-    cells: ["0,2", "1,2", "2,2", "4,2", "5,2"],
-  },
-  {
-    name: "default mode: action-column token moves the pawn along its row",
-    mode: "aligned",
-    at: [3, 6],
-    axis: "row",
-    target: [3, 5],
-    cells: ["3,0", "3,1", "3,3", "3,4", "3,5"],
-  },
-];
-
-for (const testCase of movementCases) {
-  test(`movement token: ${testCase.name}`, () => {
-    const { config, state } = scenario({
-      editConfig: (c) => {
-        c.rules.movementTokenAxis = testCase.mode;
-      },
-      pawns: [pawn("b", "bottom", 3, 2, 2), pawn("t", "top", 0, 0, 2)],
-      tokens: [token("mv", "movement", "bottom", testCase.at[0], testCase.at[1])],
-    });
-
-    const preview = getActivationTargets(state, "b", "mv", config);
-    assert.ok(preview);
-    assert.equal(preview.effect, "movement");
-    assert.equal(preview.axis, testCase.axis);
-    assert.deepEqual(preview.cells.map(coordKey).sort(), [...testCase.cells].sort());
-    assert.deepEqual(preview.targetPawnIds, []);
-
-    const result = act(
-      state,
-      {
-        kind: "tokenActivate",
-        pawnId: "b",
-        tokenId: "mv",
-        to: { row: testCase.target[0], col: testCase.target[1] },
-      },
-      config,
-    );
-    const b = findPawn(result.state, "b");
-    assert.ok(b);
-    assert.equal(b.row, testCase.target[0]);
-    assert.equal(b.col, testCase.target[1]);
-    assert.equal(b.charges, 2, "Movement token movement is free");
-    assert.equal(findToken(result.state, "mv")?.consumed, true);
-    assert.deepEqual(result.state.changedPawnIds, []);
-    assert.equal(result.state.currentPlayer, "bottom");
-    assert.equal(result.state.manoeuvresLeft, 1);
-    assert.deepEqual(result.events, []);
-  });
-}
-
-test("movement token stops before the first pawn and must pick a reachable destination", () => {
-  const { config, state } = scenario({
-    pawns: [
-      pawn("b", "bottom", 3, 2, 2),
-      pawn("blocker", "top", 5, 2, 2),
-      pawn("t", "top", 0, 0, 2),
-    ],
-    tokens: [token("mv", "movement", "bottom", 6, 2)],
-  });
-
-  // Default (aligned) direction: the action-row token at (6,2) follows column 2.
-  const preview = getActivationTargets(state, "b", "mv", config);
-  assert.ok(preview);
-  assert.equal(preview.axis, "col");
-  assert.deepEqual(preview.cells.map(coordKey).sort(), ["0,2", "1,2", "2,2", "4,2"]);
-
-  expectFail(
-    applyAction(
-      state,
-      { kind: "tokenActivate", pawnId: "b", tokenId: "mv", to: { row: 5, col: 2 } },
-      config,
-    ),
-    /free cell/i,
-  );
-  expectFail(
-    applyAction(
-      state,
-      { kind: "tokenActivate", pawnId: "b", tokenId: "mv", to: { row: 3, col: 2 } },
-      config,
-    ),
-    /free cell/i,
-  );
-  expectFail(
-    applyAction(
-      state,
-      { kind: "tokenActivate", pawnId: "b", tokenId: "mv", to: { row: 3, col: 4 } },
-      config,
-    ),
-    /free cell/i,
-  );
-});
-
-test("movement token: the first pawn blocks the line in each direction", () => {
-  const blockedAhead = scenario({
-    pawns: [
-      pawn("b", "bottom", 5, 2, 2),
-      pawn("blocker", "top", 2, 2, 2),
-      pawn("other-bottom", "bottom", 0, 0, 2),
-    ],
-    tokens: [token("mv", "movement", "bottom", 6, 2)],
-  });
-  const aheadPreview = getActivationTargets(blockedAhead.state, "b", "mv", blockedAhead.config);
-  assert.ok(aheadPreview);
-  assert.equal(aheadPreview.axis, "col");
-  assert.deepEqual(
-    aheadPreview.cells.map(coordKey).sort(),
-    ["3,2", "4,2"],
-    "The pawn blocks (2,2) and everything beyond it",
-  );
-  expectFail(
-    applyAction(
-      blockedAhead.state,
-      { kind: "tokenActivate", pawnId: "b", tokenId: "mv", to: { row: 1, col: 2 } },
-      blockedAhead.config,
-    ),
-    /free cell/i,
-  );
-
-  const blockedBelow = scenario({
-    pawns: [
-      pawn("b", "bottom", 3, 2, 2),
-      pawn("blocker", "bottom", 4, 2, 2),
-      pawn("other-top", "top", 0, 0, 2),
-    ],
-    tokens: [token("mv", "movement", "bottom", 6, 2)],
-  });
-  const belowPreview = getActivationTargets(blockedBelow.state, "b", "mv", blockedBelow.config);
-  assert.ok(belowPreview);
-  assert.deepEqual(
-    belowPreview.cells.map(coordKey).sort(),
-    ["0,2", "1,2", "2,2"],
-    "Only the opposite, unblocked direction is reachable",
-  );
-  expectFail(
-    applyAction(
-      blockedBelow.state,
-      { kind: "tokenActivate", pawnId: "b", tokenId: "mv", to: { row: 5, col: 2 } },
-      blockedBelow.config,
-    ),
-    /free cell/i,
-  );
-
-  const boxedIn = scenario({
-    pawns: [
-      pawn("b", "bottom", 3, 2, 2),
-      pawn("above", "top", 2, 2, 2),
-      pawn("below", "bottom", 4, 2, 2),
-    ],
-    tokens: [token("mv", "movement", "bottom", 6, 2)],
-  });
-  const boxedPreview = getActivationTargets(boxedIn.state, "b", "mv", boxedIn.config);
-  assert.ok(boxedPreview);
-  assert.deepEqual(boxedPreview.cells, []);
-  expectFail(
-    applyAction(
-      boxedIn.state,
-      { kind: "tokenActivate", pawnId: "b", tokenId: "mv", to: { row: 1, col: 2 } },
-      boxedIn.config,
-    ),
-    /no free cell/i,
-  );
-});
-
 // ── charge token & flipping ──────────────────────────────────────────────────
 
 test("charge token adds two charges, is consumed, and can be flipped back to active", () => {
@@ -732,6 +533,108 @@ test("charge token adds two charges, is consumed, and can be flipped back to act
     { type: "turnEnded", player: "bottom", reason: "manoeuvresSpent" },
     { type: "turnStarted", player: "top" },
   ]);
+});
+
+test("charge token gains clamp at the six-charge pawn cap", () => {
+  const { config, state } = scenario({
+    pawns: [pawn("b", "bottom", 3, 2, 5), pawn("t", "top", 0, 0, 2)],
+    tokens: [token("ch", "charge", "bottom", 6, 2)],
+  });
+
+  const before = findPawn(state, "b");
+  assert.ok(before);
+  assert.equal(getChargeGain(before, config), 1, "5 charges only gain 1 more");
+
+  const charged = act(state, { kind: "tokenActivate", pawnId: "b", tokenId: "ch" }, config);
+  assert.equal(findPawn(charged.state, "b")?.charges, 6);
+  assert.deepEqual(charged.state.changedPawnIds, ["b"]);
+  assert.equal(findToken(charged.state, "ch")?.consumed, true);
+
+  const maxed = findPawn(charged.state, "b");
+  assert.ok(maxed);
+  assert.equal(getChargeGain(maxed, config), 0);
+  assert.equal(config.rules.maxPawnCharges, 6);
+});
+
+test("a pawn already at six charges cannot activate a Charge token", () => {
+  const { config, state } = scenario({
+    pawns: [pawn("b", "bottom", 3, 2, 6), pawn("t", "top", 0, 0, 2)],
+    tokens: [token("ch", "charge", "bottom", 6, 2)],
+  });
+  const before = structuredClone(state);
+
+  expectFail(
+    applyAction(state, { kind: "tokenActivate", pawnId: "b", tokenId: "ch" }, config),
+    /maximum 6 charges/i,
+  );
+  assert.deepEqual(state, before, "a rejected activation leaves the state untouched");
+  assert.equal(findPawn(state, "b")?.charges, 6);
+  assert.equal(findToken(state, "ch")?.consumed, false, "the token stays active");
+});
+
+test("a maxed pawn's blocked Charge activation does not count as a legal action", () => {
+  const { config, state } = scenario({
+    editConfig: (c) => {
+      c.boardSize = 2;
+    },
+    pawns: [
+      pawn("b-max", "bottom", 1, 1, 6),
+      pawn("t-1", "top", 0, 0, 2),
+      pawn("t-2", "top", 0, 1, 2),
+      pawn("t-3", "top", 1, 0, 2),
+    ],
+    tokens: [
+      token("b-charge", "charge", "bottom", 2, 1),
+      token("t-block", "attack", "top", 2, 0),
+    ],
+    current: "bottom",
+  });
+
+  const preview = getActivationTargets(state, "b-max", "b-charge", config);
+  assert.equal(preview?.effect, "charge");
+  assert.equal(getChargeGain(findPawn(state, "b-max")!, config), 0);
+  assert.equal(hasAnyLegalAction(state, "bottom", config), false);
+});
+
+test("a fully charged empowered pawn fights with power 8", () => {
+  const { config, state } = scenario({
+    pawns: [pawn("atk", "bottom", 3, 2, 6), pawn("def", "top", 2, 2, 5)],
+    tokens: [
+      token("atk-token", "attack", "bottom", 3, 6),
+      token("emp", "empower", "bottom", 6, 2),
+    ],
+  });
+
+  const attacker = findPawn(state, "atk");
+  assert.ok(attacker);
+  assert.equal(getCombatPower(state, attacker, config), 8);
+
+  const res = act(
+    state,
+    { kind: "tokenActivate", pawnId: "atk", tokenId: "atk-token", targetPawnId: "def" },
+    config,
+  );
+  assert.equal(res.combat?.attacker.chargesBefore, 6);
+  assert.equal(res.combat?.attacker.empowerBonus, 2);
+  assert.equal(res.combat?.attacker.power, 8);
+  assert.equal(res.combat?.attacker.chargesAfter, 1);
+  assert.equal(res.combat?.attacker.destroyed, false);
+  assert.equal(res.combat?.defender.power, 5);
+  assert.equal(res.combat?.damageToAttacker, 5);
+  assert.equal(res.combat?.damageToDefender, 8);
+  assert.equal(res.combat?.defender.destroyed, true);
+  assert.equal(findPawn(res.state, "atk")?.charges, 1);
+  assert.equal(res.state.winner, "bottom");
+});
+
+test("starting pawn charges are capped at the six-charge maximum", () => {
+  const config = cloneConfig((edited) => {
+    edited.players.bottom.pawns = [{ row: 5, col: 1, charges: 9 }];
+  });
+  const state = createInitialState(config);
+  const bottomPawns = state.pawns.filter((item) => item.owner === "bottom");
+  assert.equal(bottomPawns.length, 1);
+  assert.equal(bottomPawns[0]?.charges, 6);
 });
 
 test("flip costs a manoeuvre, only works on consumed non-passive tokens, and re-enables use", () => {
@@ -1313,7 +1216,7 @@ test("a placed token can step one empty cell along its own action line", () => {
   const { config, state } = scenario({
     pawns: [pawn("b", "bottom", 3, 2, 2), pawn("t", "top", 0, 0, 2)],
     tokens: [
-      token("mv", "movement", "bottom", 6, 2),
+      token("mv", "charge", "bottom", 6, 2),
       token("blocker", "charge", "bottom", 6, 1),
     ],
   });
@@ -1363,13 +1266,13 @@ test("a placed token can step one empty cell along its own action line", () => {
 
   const edge = scenario({
     pawns: [pawn("b", "bottom", 3, 2, 2), pawn("t", "top", 0, 0, 2)],
-    tokens: [token("edge", "movement", "bottom", 6, 0)],
+    tokens: [token("edge", "charge", "bottom", 6, 0)],
   });
   assert.deepEqual(getTokenStepTargets(edge.state, "edge", edge.config), [{ row: 6, col: 1 }]);
 
   const topEdge = scenario({
     pawns: [pawn("b", "bottom", 3, 2, 2), pawn("t", "top", 0, 0, 2)],
-    tokens: [token("up-edge", "movement", "top", -1, 5)],
+    tokens: [token("up-edge", "charge", "top", -1, 5)],
   });
   assert.deepEqual(getTokenStepTargets(topEdge.state, "up-edge", topEdge.config), [
     { row: -1, col: 4 },
@@ -1379,7 +1282,7 @@ test("a placed token can step one empty cell along its own action line", () => {
 test("moving or swapping a token does not change its consumed face", () => {
   const { config, state } = scenario({
     pawns: [pawn("b", "bottom", 3, 2, 2), pawn("t", "top", 0, 0, 2)],
-    tokens: [token("consumed", "movement", "bottom", 6, 2, true)],
+    tokens: [token("consumed", "charge", "bottom", 6, 2, true)],
   });
 
   const stepped = act(
@@ -1395,10 +1298,10 @@ test("invert swaps the positions of two of the current player's placed tokens", 
   const { config, state } = scenario({
     pawns: [pawn("b", "bottom", 3, 2, 2), pawn("t", "top", 0, 0, 2)],
     tokens: [
-      token("mv", "movement", "bottom", 6, 2, false),
+      token("mv", "charge", "bottom", 6, 2, false),
       token("atk", "attack", "bottom", 3, 6, true),
       token("top-token", "charge", "top", -1, 2, false),
-      token("hand-token", "movement", "bottom", null, null, false),
+      token("hand-token", "split", "bottom", null, null, false),
     ],
   });
 
@@ -1439,25 +1342,34 @@ test("invert swaps the positions of two of the current player's placed tokens", 
 // ── legal-action detection, changed markers and draws ────────────────────────
 
 test("hasAnyLegalAction detects stuck, placement-able, flippable and swappable positions", () => {
+  // A completely full 2x2 board leaves no pawn with a free adjacent cell.
   const stuck = scenario({
-    pawns: [pawn("b", "bottom", 5, 2, 1), pawn("t", "top", 0, 0, 2)],
+    editConfig: (c) => {
+      c.boardSize = 2;
+    },
+    pawns: [
+      pawn("b", "bottom", 1, 1, 1),
+      pawn("t1", "top", 0, 0, 2),
+      pawn("t2", "top", 0, 1, 2),
+      pawn("t3", "top", 1, 0, 2),
+    ],
     tokens: [],
   });
   assert.equal(hasAnyLegalAction(stuck.state, "bottom", stuck.config), false);
-  assert.equal(hasAnyLegalAction(stuck.state, "top", stuck.config), true);
+  assert.equal(hasAnyLegalAction(stuck.state, "top", stuck.config), false);
 
   const canPlace = structuredClone(stuck.state);
-  canPlace.tokens = [token("hand", "movement", "bottom", null, null)];
+  canPlace.tokens = [token("hand", "attack", "bottom", null, null)];
   assert.equal(hasAnyLegalAction(canPlace, "bottom", stuck.config), true);
 
   const canFlip = structuredClone(stuck.state);
-  canFlip.tokens = [token("used", "movement", "bottom", 6, 2, true)];
+  canFlip.tokens = [token("used", "split", "bottom", 2, 0, true)];
   assert.equal(hasAnyLegalAction(canFlip, "bottom", stuck.config), true);
 
   const canSwap = structuredClone(stuck.state);
   canSwap.tokens = [
-    token("a", "movement", "bottom", 6, 0, false),
-    token("b", "charge", "bottom", 6, 1, false),
+    token("a", "charge", "bottom", 2, 0, false),
+    token("b", "split", "bottom", 2, 1, false),
   ];
   assert.equal(hasAnyLegalAction(canSwap, "bottom", stuck.config), true);
 });
@@ -1465,54 +1377,87 @@ test("hasAnyLegalAction detects stuck, placement-able, flippable and swappable p
 test("only the latest manoeuvre's charge changes are marked", () => {
   const { config, state } = scenario({
     pawns: [
-      pawn("b1", "bottom", 5, 1, 2),
-      pawn("b2", "bottom", 5, 2, 2),
+      pawn("b1", "bottom", 4, 1, 2),
+      pawn("b2", "bottom", 4, 2, 2),
       pawn("t", "top", 0, 0, 2),
     ],
-    tokens: [],
+    tokens: [
+      token("ch1", "charge", "bottom", 6, 1),
+      token("ch2", "charge", "bottom", 6, 2),
+    ],
+    moves: 3,
   });
 
-  const first = act(state, { kind: "pawnMove", pawnId: "b1", to: { row: 4, col: 0 } }, config);
+  const first = act(
+    state,
+    { kind: "tokenActivate", pawnId: "b1", tokenId: "ch1" },
+    config,
+  );
   assert.deepEqual(first.state.changedPawnIds, ["b1"]);
   assert.equal(first.state.currentPlayer, "bottom");
-  assert.equal(first.state.manoeuvresLeft, 1);
+  assert.equal(first.state.manoeuvresLeft, 2);
 
   const second = act(
     first.state,
-    { kind: "pawnMove", pawnId: "b2", to: { row: 4, col: 2 } },
+    { kind: "tokenActivate", pawnId: "b2", tokenId: "ch2" },
     config,
   );
   assert.deepEqual(second.state.changedPawnIds, ["b2"]);
-  assert.equal(second.state.currentPlayer, "top");
-  assert.equal(second.state.manoeuvresLeft, 2);
+  assert.equal(second.state.currentPlayer, "bottom");
+  assert.equal(second.state.manoeuvresLeft, 1);
 });
 
 test("a token placement clears any previous charge-change highlight", () => {
   const { config, state } = scenario({
-    pawns: [pawn("b", "bottom", 5, 1, 2), pawn("b2", "bottom", 5, 3, 2), pawn("t", "top", 0, 0, 2)],
-    tokens: [token("hand", "movement", "bottom", null, null)],
+    pawns: [pawn("b", "bottom", 4, 1, 2), pawn("t", "top", 0, 0, 2)],
+    tokens: [
+      token("ch", "charge", "bottom", 6, 1),
+      token("hand", "attack", "bottom", null, null),
+    ],
   });
-  const moved = act(state, { kind: "pawnMove", pawnId: "b", to: { row: 4, col: 1 } }, config);
-  assert.deepEqual(moved.state.changedPawnIds, ["b"]);
+  const charged = act(
+    state,
+    { kind: "tokenActivate", pawnId: "b", tokenId: "ch" },
+    config,
+  );
+  assert.deepEqual(charged.state.changedPawnIds, ["b"]);
   const placed = act(
-    moved.state,
+    charged.state,
     { kind: "tokenPlace", tokenId: "hand", to: { row: 6, col: 2 } },
     config,
   );
   assert.deepEqual(placed.state.changedPawnIds, []);
 });
 
+test("moving a pawn leaves its charges untouched and does not mark it", () => {
+  const { config, state } = scenario({
+    pawns: [pawn("b", "bottom", 4, 1, 2), pawn("t", "top", 0, 0, 2)],
+    tokens: [],
+  });
+  const moved = act(state, { kind: "pawnMove", pawnId: "b", to: { row: 3, col: 2 } }, config);
+  assert.equal(findPawn(moved.state, "b")?.charges, 2);
+  assert.deepEqual(moved.state.changedPawnIds, []);
+});
+
 test("if the next player has no legal manoeuvre, the game ends in a draw", () => {
   const { config, state } = scenario({
-    pawns: [pawn("b", "bottom", 4, 2, 2), pawn("t", "top", 0, 1, 1)],
-    tokens: [token("b-hand", "movement", "bottom", null, null)],
+    editConfig: (c) => {
+      c.boardSize = 2;
+    },
+    pawns: [
+      pawn("b", "bottom", 1, 1, 2),
+      pawn("t1", "top", 0, 0, 2),
+      pawn("t2", "top", 0, 1, 2),
+      pawn("t3", "top", 1, 0, 2),
+    ],
+    tokens: [token("b-hand", "attack", "bottom", null, null)],
     current: "bottom",
     moves: 1,
   });
 
   const res = act(
     state,
-    { kind: "tokenPlace", tokenId: "b-hand", to: { row: 6, col: 2 } },
+    { kind: "tokenPlace", tokenId: "b-hand", to: { row: 2, col: 0 } },
     config,
   );
   assert.equal(res.state.winner, "draw");
@@ -1522,7 +1467,7 @@ test("if the next player has no legal manoeuvre, the game ends in a draw", () =>
     { type: "draw" },
   ]);
   expectFail(
-    applyAction(res.state, { kind: "tokenStep", tokenId: "b-hand", to: { row: 6, col: 3 } }, config),
+    applyAction(res.state, { kind: "tokenStep", tokenId: "b-hand", to: { row: 2, col: 1 } }, config),
     /already over/i,
   );
   assert.equal(res.state.winner, "draw");
@@ -1533,7 +1478,12 @@ test("a player with no legal action left after acting passes automatically", () 
     editConfig: (c) => {
       c.boardSize = 2;
     },
-    pawns: [pawn("b", "bottom", 1, 1, 1), pawn("t", "top", 0, 0, 2)],
+    pawns: [
+      pawn("b", "bottom", 1, 1, 1),
+      pawn("t1", "top", 0, 0, 2),
+      pawn("t2", "top", 0, 1, 2),
+      pawn("t3", "top", 1, 0, 2),
+    ],
     tokens: [
       token("b-split", "split", "bottom", 2, 0, true),
       token("t-block", "attack", "top", 2, 1, false),
@@ -1563,4 +1513,268 @@ test("applyAction never mutates the state passed in", () => {
   const res = act(state, { kind: "tokenActivate", pawnId: "b", tokenId: "ch" }, config);
   assert.deepEqual(state, before);
   assert.notEqual(res.state, state);
+});
+
+// ── zones, rounds, scoring and kill bonuses ──────────────────────────────────
+
+test("zones are 2x2 subgrids with configured values and clear ownership", () => {
+  const config = cloneConfig();
+  const state = createInitialState(config);
+
+  assert.deepEqual(state.scores, { top: 0, bottom: 0 });
+  assert.equal(state.round, 1);
+  assert.equal(getZoneCount(config), 9);
+  assert.equal(state.zoneBonuses.length, 9);
+  assert.deepEqual(state.zoneBonuses, new Array(9).fill(0));
+
+  // Top row 0, middle row 2/3/2, bottom row 0.
+  const expected = [
+    [0, 0, 0],
+    [2, 3, 2],
+    [0, 0, 0],
+  ];
+  for (let zoneRow = 0; zoneRow < 3; zoneRow += 1) {
+    for (let zoneCol = 0; zoneCol < 3; zoneCol += 1) {
+      const zoneIndex = zoneRow * 3 + zoneCol;
+      assert.equal(getZoneBaseValue(config, zoneRow, zoneCol), expected[zoneRow]![zoneCol]);
+      assert.equal(getZoneValue(state, zoneIndex, config), expected[zoneRow]![zoneCol]);
+    }
+  }
+
+  assert.deepEqual(getBoardZone(0, 0, config), { row: 0, col: 0 });
+  assert.deepEqual(getBoardZone(1, 1, config), { row: 0, col: 0 });
+  assert.deepEqual(getBoardZone(2, 2, config), { row: 1, col: 1 });
+  assert.deepEqual(getBoardZone(3, 2, config), { row: 1, col: 1 });
+  assert.deepEqual(getBoardZone(5, 5, config), { row: 2, col: 2 });
+  assert.equal(getBoardZone(6, 0, config), null);
+  assert.equal(getZoneIndexAt(2, 2, config), 4);
+  assert.equal(getZoneIndexAt(5, 5, config), 8);
+  assert.equal(getZoneIndexAt(-1, 0, config), -1);
+
+  assert.deepEqual(getZoneChargeTotals(state, 4, config), { top: 0, bottom: 0 });
+  assert.equal(getZoneController(state, 4, config), null, "Empty zones have no controller");
+});
+
+test("zone control uses summed pawn charges and is null on ties", () => {
+  const { config, state } = scenario({
+    pawns: [
+      pawn("b1", "bottom", 2, 2, 3),
+      pawn("b2", "bottom", 3, 3, 1),
+      pawn("t1", "top", 3, 2, 2),
+      pawn("t2", "top", 2, 3, 1),
+      pawn("t-left", "top", 2, 0, 2),
+      pawn("b-left", "bottom", 3, 1, 2),
+    ],
+  });
+
+  // Center zone: bottom 4 charges vs top 3 charges.
+  assert.deepEqual(getZoneChargeTotals(state, 4, config), { top: 3, bottom: 4 });
+  assert.equal(getZoneController(state, 4, config), "bottom");
+  // Middle-left zone: 2 vs 2 is a tie.
+  assert.deepEqual(getZoneChargeTotals(state, 3, config), { top: 2, bottom: 2 });
+  assert.equal(getZoneController(state, 3, config), null);
+});
+
+test("a full round scores dominant zones after both players have played", () => {
+  const { config, state } = scenario({
+    editConfig: (c) => {
+      c.rules.manoeuvresPerTurn = 1;
+    },
+    moves: 1,
+    pawns: [
+      // Center zone: bottom dominates 3 vs 1 (worth 3).
+      pawn("b-center", "bottom", 2, 2, 3),
+      pawn("t-center", "top", 3, 3, 1),
+      // Middle-left zone: 1 vs 1 tie (worth 2, nobody scores).
+      pawn("b-left", "bottom", 2, 0, 1),
+      pawn("t-left", "top", 3, 1, 1),
+      // Middle-right zone: top dominates 2 vs 0 (worth 2).
+      pawn("t-right", "top", 3, 4, 2),
+      // Spare pawns to make a neutral move in the 0-value outer rows.
+      pawn("b-spare", "bottom", 5, 5, 1),
+      pawn("t-spare", "top", 0, 5, 1),
+    ],
+    tokens: [],
+  });
+
+  const first = act(
+    state,
+    { kind: "pawnMove", pawnId: "b-spare", to: { row: 5, col: 4 } },
+    config,
+  );
+  // Bottom has played its turn; the round is not scored yet.
+  assert.equal(first.state.currentPlayer, "top");
+  assert.equal(first.state.round, 1);
+  assert.deepEqual(first.state.scores, { top: 0, bottom: 0 });
+  assert.deepEqual(first.state.zoneBonuses, new Array(9).fill(0));
+  assert.equal(
+    first.events.some((event) => event.type === "roundScored"),
+    false,
+  );
+
+  const second = act(
+    first.state,
+    { kind: "pawnMove", pawnId: "t-spare", to: { row: 0, col: 4 } },
+    config,
+  );
+  assert.deepEqual(second.state.scores, { top: 2, bottom: 3 });
+  assert.equal(second.state.round, 2);
+  assert.equal(second.state.currentPlayer, "bottom");
+  assert.equal(second.state.manoeuvresLeft, 1);
+
+  const roundEvent = second.events.find(
+    (event): event is Extract<typeof event, { type: "roundScored" }> =>
+      event.type === "roundScored",
+  );
+  assert.ok(roundEvent);
+  assert.equal(roundEvent.round, 1);
+  assert.deepEqual(roundEvent.scoresBefore, { top: 0, bottom: 0 });
+  assert.deepEqual(roundEvent.scoresAfter, { top: 2, bottom: 3 });
+  assert.equal(roundEvent.awards.length, 9);
+
+  const byIndex = new Map(roundEvent.awards.map((award) => [award.zoneIndex, award]));
+  assert.deepEqual(byIndex.get(4), {
+    zoneIndex: 4,
+    zoneRow: 1,
+    zoneCol: 1,
+    winner: "bottom",
+    points: 3,
+    topCharges: 1,
+    bottomCharges: 3,
+  });
+  assert.deepEqual(byIndex.get(3), {
+    zoneIndex: 3,
+    zoneRow: 1,
+    zoneCol: 0,
+    winner: null,
+    points: 2,
+    topCharges: 1,
+    bottomCharges: 1,
+  });
+  assert.deepEqual(byIndex.get(5), {
+    zoneIndex: 5,
+    zoneRow: 1,
+    zoneCol: 2,
+    winner: "top",
+    points: 2,
+    topCharges: 2,
+    bottomCharges: 0,
+  });
+  assert.equal(byIndex.get(0)?.points, 0);
+});
+
+test("kill bonuses persist per zone, raise the zone value, and cap at the configured limit", () => {
+  const { config, state } = scenario({
+    pawns: [
+      pawn("atk", "bottom", 2, 2, 6),
+      pawn("def", "top", 3, 2, 1),
+      pawn("top-other", "top", 0, 0, 2),
+    ],
+    tokens: [token("atk-token", "attack", "bottom", 6, 2)],
+  });
+  const center = getZoneIndexAt(2, 2, config);
+  assert.equal(center, 4);
+  assert.equal(getZoneValue(state, center, config), 3);
+
+  const res = act(
+    state,
+    { kind: "tokenActivate", pawnId: "atk", tokenId: "atk-token", targetPawnId: "def" },
+    config,
+  );
+  assert.equal(res.state.zoneBonuses[center], 1);
+  assert.equal(getZoneValue(res.state, center, config), 4);
+
+  // A second kill in the same zone stacks, up to base + cap.
+  const capped = structuredClone(res.state);
+  capped.zoneBonuses[center] = config.zones.killBonusCap;
+  capped.pawns.push(pawn("def-2", "top", 3, 3, 1));
+  capped.currentPlayer = "bottom";
+  capped.manoeuvresLeft = 2;
+  const atkToken = capped.tokens.find((item) => item.id === "atk-token");
+  assert.ok(atkToken);
+  atkToken.consumed = false;
+  const second = act(
+    capped,
+    { kind: "tokenActivate", pawnId: "atk", tokenId: "atk-token", targetPawnId: "def-2" },
+    config,
+  );
+  assert.equal(second.state.zoneBonuses[center], config.zones.killBonusCap);
+  assert.equal(
+    getZoneValue(second.state, center, config),
+    3 + config.zones.killBonusCap,
+  );
+
+  // Kill bonuses also raise a 0-value outer zone.
+  const outer = scenario({
+    pawns: [
+      pawn("atk-outer", "bottom", 0, 0, 4),
+      pawn("def-outer", "top", 0, 1, 1),
+      pawn("bottom-other", "bottom", 5, 5, 2),
+    ],
+    tokens: [token("outer-token", "attack", "bottom", 6, 0)],
+  });
+  const outerZone = getZoneIndexAt(0, 0, outer.config);
+  assert.equal(getZoneValue(outer.state, outerZone, outer.config), 0);
+  const outerRes = act(
+    outer.state,
+    { kind: "tokenActivate", pawnId: "atk-outer", tokenId: "outer-token", targetPawnId: "def-outer" },
+    outer.config,
+  );
+  assert.equal(outerRes.state.zoneBonuses[outerZone], 1);
+  assert.equal(getZoneValue(outerRes.state, outerZone, outer.config), 1);
+});
+
+test("reaching the win score at end-of-round scoring wins or draws correctly", () => {
+  function scoringScenario(topWinsCenter = true, bottomWinsRight = true) {
+    return scenario({
+      editConfig: (c) => {
+        c.rules.manoeuvresPerTurn = 1;
+      },
+      current: "top",
+      moves: 1,
+      pawns: [
+        ...(topWinsCenter ? [pawn("b-center", "bottom", 2, 2, 1), pawn("t-center", "top", 3, 3, 4)] : []),
+        ...(bottomWinsRight ? [pawn("b-right", "bottom", 2, 4, 4), pawn("t-right", "top", 3, 5, 1)] : []),
+        pawn("t-mover", "top", 0, 0, 1),
+        pawn("b-spare", "bottom", 5, 0, 1),
+      ],
+      tokens: [],
+    });
+  }
+
+  // Only top reaches 20 (18 + center 3 = 21).
+  const single = scoringScenario();
+  single.state.scores = { ...single.state.scores, ...{ top: 18, bottom: 0 } };
+  const singleRes = act(
+    single.state,
+    { kind: "pawnMove", pawnId: "t-mover", to: { row: 0, col: 1 } },
+    single.config,
+  );
+  assert.equal(singleRes.state.scores.top, 21);
+  assert.equal(singleRes.state.scores.bottom, 2);
+  assert.equal(singleRes.state.winner, "top");
+  assert.ok(singleRes.events.some((event) => event.type === "gameOver" && event.winner === "top"));
+
+  // Both reach 20: higher score wins (top 18+3=21 vs bottom 18+2=20).
+  const higher = scoringScenario();
+  higher.state.scores = { top: 18, bottom: 18 };
+  const higherRes = act(
+    higher.state,
+    { kind: "pawnMove", pawnId: "t-mover", to: { row: 0, col: 1 } },
+    higher.config,
+  );
+  assert.deepEqual(higherRes.state.scores, { top: 21, bottom: 20 });
+  assert.equal(higherRes.state.winner, "top");
+
+  // Both reach 20 with equal scores: draw (top 18+3=21 vs bottom 19+2=21).
+  const tied = scoringScenario();
+  tied.state.scores = { top: 18, bottom: 19 };
+  const tiedRes = act(
+    tied.state,
+    { kind: "pawnMove", pawnId: "t-mover", to: { row: 0, col: 1 } },
+    tied.config,
+  );
+  assert.deepEqual(tiedRes.state.scores, { top: 21, bottom: 21 });
+  assert.equal(tiedRes.state.winner, "draw");
+  assert.ok(tiedRes.events.some((event) => event.type === "draw"));
 });

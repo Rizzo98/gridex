@@ -26,6 +26,8 @@ export function applyTheme(config: GameConfig): void {
   set("--overlay", config.theme.overlay);
   set("--shadow", config.theme.shadow);
   set("--turn-banner-ms", `${config.ui.turnBannerMs}ms`);
+  set("--computer-move-ms", `${config.ui.computerMoveHighlightMs}ms`);
+  set("--kill-bonus-pop-ms", `${config.ui.killBonusPopMs}ms`);
 
   // Keep every hand on the same slot grid, sized for the largest starting hand.
   const handColumns = Math.max(

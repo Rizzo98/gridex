@@ -3,7 +3,7 @@
   "version": "0.1.0",
   "private": true,
   "type": "module",
-  "description": "Mobile-first prototype for a two-player dice-pawn tactics game.",
+  "description": "Mobile-first dice-pawn tactics game with six-charge pawns, single-player against a minimax computer, local pass-and-play, and online matches.",
   "scripts": {
     "typecheck": "tsc --noEmit",
     "bundle": "esbuild src/main.ts --bundle --format=iife --target=es2020 --sourcemap --outfile=app.js",
@@ -11,6 +11,7 @@
     "watch": "esbuild src/main.ts --bundle --format=iife --target=es2020 --sourcemap --outfile=app.js --watch",
     "serve": "node server.mjs",
     "start": "npm run build && node server.mjs",
+    "train:ai": "node dev/ai-training/server.ts --open",
     "test": "node --test tests/*.test.ts"
   },
   "devDependencies": {

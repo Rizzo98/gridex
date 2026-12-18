@@ -14,7 +14,7 @@
     <title>WarGame — Dice Tactics Prototype</title>
     <meta
       name="description"
-      content="A mobile-first, turn-based two-player dice-pawn tactics game. Play locally on one phone or create an online match to play with a friend."
+      content="A mobile-first, turn-based dice-pawn tactics game. Play against the computer, locally on one phone, or create an online match to play with a friend."
     />
     <link rel="icon" type="image/svg+xml" href="favicon.svg" />
     <link rel="stylesheet" href="assets/fonts/space-grotesk.css" />
@@ -22,7 +22,7 @@
     <script src="app.js" defer></script>
   </head>
   <body>
-    <h1 class="visually-hidden">WarGame — two-player dice tactics prototype</h1>
+    <h1 class="visually-hidden">WarGame — dice tactics game</h1>
 
     <div class="app" id="app">
       <header class="hud">
@@ -45,6 +45,23 @@
             aria-label="Restart game"
             title="Restart"
           ></button>
+        </div>
+
+        <div class="scoreboard" id="scoreboard">
+          <div class="score-chip player-top" id="topScoreChip">
+            <span class="score-dot" aria-hidden="true"></span>
+            <span class="score-player" id="topScoreLabel">Top</span>
+            <span class="score-value" id="topScore" aria-hidden="true">0</span>
+          </div>
+          <div class="round-chip" id="roundChip">
+            <span class="round-label">Round</span>
+            <span class="round-value" id="roundValue">1</span>
+          </div>
+          <div class="score-chip player-bottom" id="bottomScoreChip">
+            <span class="score-dot" aria-hidden="true"></span>
+            <span class="score-player" id="bottomScoreLabel">Bottom</span>
+            <span class="score-value" id="bottomScore" aria-hidden="true">0</span>
+          </div>
         </div>
 
         <div class="hud-status">

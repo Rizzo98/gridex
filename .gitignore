@@ -3,4 +3,5 @@ dist/
 .DS_Store
 screenshots/
 *.log
+dev/ai-training/runs/
 github_token

@@ -350,6 +350,107 @@ button:focus-visible {
   transform: scale(0.95);
 }
 
+/* ── Scoreboard ──────────────────────────────────────────────────────────── */
+
+.scoreboard {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  justify-content: space-between;
+  min-height: 26px;
+}
+
+.score-chip {
+  display: inline-flex;
+  gap: 6px;
+  align-items: center;
+  min-width: 0;
+  height: 26px;
+  padding: 0 10px;
+  color: var(--text);
+  background: color-mix(in srgb, var(--pc) 15%, var(--surface));
+  border: 1px solid color-mix(in srgb, var(--pc) 36%, transparent);
+  border-radius: 999px;
+  box-shadow: inset 0 1px 0 color-mix(in srgb, var(--on-color) 10%, transparent);
+}
+
+.score-chip.is-bumped {
+  animation: score-bump 260ms cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+
+@keyframes score-bump {
+  0% {
+    transform: scale(1);
+  }
+  35% {
+    transform: scale(1.12);
+    box-shadow: 0 0 0 3px color-mix(in srgb, var(--pc) 30%, transparent);
+  }
+  100% {
+    transform: scale(1);
+  }
+}
+
+.score-dot {
+  flex: none;
+  width: 7px;
+  height: 7px;
+  background: var(--pc);
+  border-radius: 50%;
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--pc) 24%, transparent);
+}
+
+.score-player {
+  overflow: hidden;
+  font-size: 9px;
+  font-weight: 700;
+  line-height: 1;
+  color: var(--text-muted);
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.score-value {
+  font-size: 14px;
+  font-weight: 700;
+  line-height: 1;
+  color: var(--text);
+  font-variant-numeric: tabular-nums;
+}
+
+.round-chip {
+  display: inline-flex;
+  gap: 5px;
+  align-items: baseline;
+  height: 26px;
+  padding: 0 10px;
+  font-size: 9px;
+  font-weight: 700;
+  line-height: 26px;
+  color: var(--text-muted);
+  text-transform: uppercase;
+  letter-spacing: 0.09em;
+  white-space: nowrap;
+  background: color-mix(in srgb, var(--surface) 88%, transparent);
+  border: 1px solid var(--border);
+  border-radius: 999px;
+}
+
+.round-value {
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--text);
+  letter-spacing: 0;
+  font-variant-numeric: tabular-nums;
+}
+
+.app.is-scoring .board,
+.app.is-scoring .hand {
+  pointer-events: none;
+}
+
 /* ── Hands ───────────────────────────────────────────────────────────────── */
 
 .hand {
@@ -660,6 +761,65 @@ button:focus-visible {
     0 6px 16px color-mix(in srgb, var(--highlight) 36%, transparent);
 }
 
+/* Computer's latest manoeuvre: source cells get a fading dashed outline,
+   destination/affected cells a pulsing bright ring. Removed by main.ts after
+   ui.computerMoveHighlightMs. */
+
+.last-move-mark {
+  position: absolute;
+  inset: 2px;
+  z-index: 3;
+  pointer-events: none;
+  border-radius: 6px;
+}
+
+.last-move-mark.is-from {
+  border: 2px dashed color-mix(in srgb, var(--cell-ink) 70%, transparent);
+  animation: last-move-from var(--computer-move-ms, 1200ms) ease-out both;
+}
+
+.last-move-mark.is-to {
+  border: 2px solid var(--on-color);
+  box-shadow:
+    0 0 0 3px color-mix(in srgb, var(--highlight) 58%, transparent),
+    0 0 16px color-mix(in srgb, var(--highlight) 65%, transparent);
+  animation: last-move-to var(--computer-move-ms, 1200ms) ease-out both;
+}
+
+@keyframes last-move-from {
+  0% {
+    opacity: 0.95;
+    transform: scale(0.94);
+  }
+  70% {
+    opacity: 0.85;
+    transform: scale(1);
+  }
+  100% {
+    opacity: 0;
+    transform: scale(0.94);
+  }
+}
+
+@keyframes last-move-to {
+  0% {
+    opacity: 0;
+    transform: scale(1.18);
+  }
+  14% {
+    opacity: 1;
+    transform: scale(1);
+  }
+  72% {
+    opacity: 1;
+    transform: scale(1);
+  }
+  100% {
+    opacity: 0;
+    transform: scale(0.97);
+  }
+}
+
 /* Pawns */
 
 .pawn {
@@ -778,6 +938,148 @@ button:focus-visible {
   border-radius: 2px;
   opacity: 0.6;
   transform: rotate(-42deg);
+}
+
+/* ── Zone badge ──────────────────────────────────────────────────────────── */
+
+.zone-overlay {
+  --zone-circle-size: clamp(15px, calc(var(--board-size, 320px) * 0.052), 22px);
+  --zone-label-size: clamp(8px, calc(var(--board-size, 320px) * 0.03), 12px);
+  --zone-color: color-mix(in srgb, var(--cell-ink) 74%, var(--cell));
+  --zone-edge: color-mix(in srgb, var(--cell-ink) 70%, transparent);
+  position: relative;
+  z-index: 2;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  pointer-events: none;
+}
+
+.zone-overlay[data-controller="top"] {
+  --zone-color: var(--top);
+  --zone-edge: color-mix(in srgb, var(--top-deep) 82%, transparent);
+}
+
+.zone-overlay[data-controller="bottom"] {
+  --zone-color: var(--bottom);
+  --zone-edge: color-mix(in srgb, var(--bottom-deep) 82%, transparent);
+}
+
+.zone-circle {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: var(--zone-circle-size);
+  height: var(--zone-circle-size);
+  color: var(--on-color);
+  font-size: var(--zone-label-size);
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  line-height: 1;
+  pointer-events: none;
+  background: var(--zone-color);
+  border-radius: 50%;
+  box-shadow:
+    0 0 0 1.5px var(--zone-edge),
+    0 2px 5px color-mix(in srgb, var(--bg) 38%, transparent),
+    inset 0 1px 0 color-mix(in srgb, var(--on-color) 26%, transparent);
+  transition:
+    transform 0.16s ease,
+    box-shadow 0.16s ease,
+    opacity 0.16s ease,
+    filter 0.16s ease,
+    background-color 0.18s ease;
+}
+
+.zone-overlay[data-controller="none"] .zone-circle {
+  background: color-mix(in srgb, var(--cell-ink) 70%, var(--cell));
+  box-shadow:
+    0 0 0 1.5px color-mix(in srgb, var(--cell-ink) 55%, transparent),
+    0 2px 4px color-mix(in srgb, var(--bg) 30%, transparent),
+    inset 0 1px 0 color-mix(in srgb, var(--on-color) 18%, transparent);
+}
+
+.zone-circle-label {
+  display: block;
+  text-shadow: 0 1px 1px color-mix(in srgb, var(--bg) 42%, transparent);
+  transform: translateY(-0.02em);
+}
+
+.zone-circle.has-wide-label {
+  font-size: calc(var(--zone-label-size) * 0.82);
+}
+
+.zone-circle.is-pop {
+  animation: zone-circle-pop var(--kill-bonus-pop-ms, 620ms) cubic-bezier(0.2, 0.8, 0.2, 1)
+    both;
+}
+
+@keyframes zone-circle-pop {
+  0% {
+    opacity: 0;
+    transform: scale(0.35);
+  }
+  55% {
+    opacity: 1;
+    box-shadow:
+      0 0 0 1.5px var(--zone-edge),
+      0 0 12px 3px color-mix(in srgb, var(--zone-color) 74%, transparent);
+    transform: scale(1.22);
+  }
+  100% {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+
+.zone-overlay.is-scoring {
+  z-index: 4;
+}
+
+.zone-divider {
+  position: relative;
+  z-index: 1;
+  pointer-events: none;
+  background: color-mix(in srgb, var(--on-color) 42%, transparent);
+  border-radius: 999px;
+}
+
+.zone-divider.is-vertical {
+  width: 2px;
+  margin-left: -1px;
+  justify-self: start;
+  align-self: stretch;
+}
+
+.zone-divider.is-horizontal {
+  height: 2px;
+  margin-top: -1px;
+  align-self: start;
+  justify-self: stretch;
+}
+
+.zone-circle.is-lit {
+  animation: zone-score-pulse 300ms cubic-bezier(0.2, 0.8, 0.2, 1) both;
+}
+
+@keyframes zone-score-pulse {
+  0% {
+    transform: scale(1);
+  }
+  45% {
+    filter: brightness(1.26);
+    box-shadow:
+      0 0 0 1.5px var(--on-color),
+      0 0 12px 3px color-mix(in srgb, var(--zone-color) 82%, transparent);
+    transform: scale(1.3);
+  }
+  100% {
+    filter: brightness(1.08);
+    box-shadow:
+      0 0 0 1.5px var(--on-color),
+      0 0 8px 2px color-mix(in srgb, var(--zone-color) 62%, transparent);
+    transform: scale(1.06);
+  }
 }
 
 /* ── Turn banner ─────────────────────────────────────────────────────────── */
@@ -1487,6 +1789,11 @@ button:focus-visible {
   box-shadow: 0 0 0 2px color-mix(in srgb, var(--bottom) 18%, transparent);
 }
 
+.online-bar[data-mode="solo"] .online-dot {
+  background: var(--top);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--top) 18%, transparent);
+}
+
 .online-label {
   flex: 1 1 auto;
   min-width: 0;
@@ -1767,5 +2074,12 @@ button:focus-visible {
 
   .cell.is-target.is-empty::after {
     animation: none;
+  }
+
+  .last-move-mark.is-from,
+  .last-move-mark.is-to {
+    animation: none;
+    opacity: 1;
+    transform: none;
   }
 }

@@ -1,4 +1,5 @@
-import { CONFIG, otherPlayer } from "./config.ts";
+import { chooseComputerMove } from "./ai.ts";
+import { AI_CONFIG, CONFIG, otherPlayer } from "./config.ts";
 import {
   applyAction,
   coordKey,
@@ -9,6 +10,7 @@ import {
   getActionZone,
   getAlignedLineAxis,
   getAlignedTokensForPawn,
+  getChargeGain,
   getEmpowerBonus,
   getPawnAt,
   getPlacementCells,
@@ -17,6 +19,10 @@ import {
   getTokenAt,
   getTokenStepTargets,
   getTokenZone,
+  getZoneController,
+  getZoneCount,
+  getZoneCoords,
+  getZoneValue,
   getZoneKind,
   getZoneOwner,
   type ApplyResult,
@@ -74,6 +80,14 @@ const undoBtn = requireElement<HTMLButtonElement>("#undoBtn");
 const resetBtn = requireElement<HTMLButtonElement>("#resetBtn");
 const turnChip = requireElement<HTMLDivElement>("#turnChip");
 const turnLabel = requireElement<HTMLSpanElement>("#turnLabel");
+const topScoreChip = requireElement<HTMLDivElement>("#topScoreChip");
+const bottomScoreChip = requireElement<HTMLDivElement>("#bottomScoreChip");
+const topScoreLabel = requireElement<HTMLSpanElement>("#topScoreLabel");
+const bottomScoreLabel = requireElement<HTMLSpanElement>("#bottomScoreLabel");
+const topScoreValue = requireElement<HTMLSpanElement>("#topScore");
+const bottomScoreValue = requireElement<HTMLSpanElement>("#bottomScore");
+const roundChip = requireElement<HTMLDivElement>("#roundChip");
+const roundValue = requireElement<HTMLSpanElement>("#roundValue");
 const movesChip = requireElement<HTMLDivElement>("#movesChip");
 const movesCount = requireElement<HTMLSpanElement>("#movesCount");
 const movesPips = requireElement<HTMLSpanElement>("#movesPips");
@@ -107,7 +121,6 @@ const leaveMatchBtn = requireElement<HTMLButtonElement>("#leaveMatchBtn");
 
 type Mode =
   | { kind: "pawnStep"; pawnId: string }
-  | { kind: "tokenMoveLine"; pawnId: string; tokenId: string }
   | { kind: "tokenSplit"; pawnId: string; tokenId: string }
   | { kind: "tokenAttack"; pawnId: string; tokenId: string }
   | { kind: "tokenPlace"; tokenId: string }
@@ -149,15 +162,34 @@ type OnlineContext =
   | { kind: "online"; role: "host"; code: string; link: HostLink; side: PlayerId }
   | { kind: "online"; role: "guest"; code: string; link: GuestLink; side: PlayerId };
 
-type PlayContext = { kind: "home" } | { kind: "local" } | OnlineContext;
+type SoloContext = { kind: "solo"; humanSide: PlayerId; computerSide: PlayerId };
+
+type PlayContext = { kind: "home" } | { kind: "local" } | SoloContext | OnlineContext;
 
 interface PendingAttempt {
   token: number;
   controller: AbortController;
 }
 
+interface ComputerMoveSlide {
+  pieceId: string;
+  kind: "pawn" | "token";
+  fromKey: string;
+}
+
+/** Visual trace of the computer's latest manoeuvre, shown briefly after it lands. */
+interface ComputerMoveHighlight {
+  /** Cells the acting piece left (drawn with a dashed outline). */
+  fromCells: Set<string>;
+  /** Destination, target or affected cells (drawn with a bright ring). */
+  toCells: Set<string>;
+  slides: ComputerMoveSlide[];
+  description: string;
+}
+
 const HOST_SIDE: PlayerId = "bottom";
 const GUEST_SIDE: PlayerId = "top";
+const SOLO_HUMAN_SIDE: PlayerId = "bottom";
 
 let game: GameState = createInitialState(CONFIG);
 let mode: Mode | null = null;
@@ -169,7 +201,7 @@ let bannerTimer: number | undefined;
 let toastTimer: number | undefined;
 let fitFrame = 0;
 
-/** Where the current screen belongs: the menu, local pass-and-play, or an online match. */
+/** Where the current screen belongs: the menu, local pass-and-play, single-player, or an online match. */
 let playContext: PlayContext = { kind: "home" };
 /** Set while the guest is waiting for the host to confirm a move, undo or reset. */
 let waitingForHost = false;
@@ -180,6 +212,28 @@ let pendingHost: HostLink | null = null;
 /** An in-flight "create match" or "join match" attempt. */
 let pendingAttempt: PendingAttempt | null = null;
 let attemptCounter = 0;
+/** Pending delayed start of the computer's move in single-player mode. */
+let computerTimer: number | undefined;
+/** Bumped whenever a pending computer move must be ignored. */
+let computerToken = 0;
+/** True from scheduling the computer's move until it has been applied. */
+let computerThinking = false;
+/** The computer manoeuvre currently highlighted on the board, if any. */
+let lastComputerMove: ComputerMoveHighlight | null = null;
+/** Pending timer that clears the computer-move highlight and re-renders. */
+let lastComputerMoveTimer: number | undefined;
+
+/** Scores shown in the HUD; may lag behind game.scores during round scoring. */
+let displayScores: Record<PlayerId, number> = { top: 0, bottom: 0 };
+/** Round number shown in the HUD; held on the scored round during the animation. */
+let displayRound = 1;
+/** True while the end-of-round scoring animation is running and input is blocked. */
+let scoringActive = false;
+let scoringTimer: number | undefined;
+let scoringToken = 0;
+/** Zones whose value grew from the latest kill bonus (zoneIndex -> previous circle count). */
+let zoneBonusPops = new Map<number, number>();
+let zoneBonusPopTimer: number | undefined;
 
 // ─────────────────────────────────────────────────────────────────────────────
 //  Small helpers
@@ -198,6 +252,10 @@ function make<K extends keyof HTMLElementTagNameMap>(
 
 function pluralize(count: number, singular: string, plural = `${singular}s`): string {
   return count === 1 ? singular : plural;
+}
+
+function articleFor(word: string): string {
+  return /^[aeiou]/i.test(word) ? "an" : "a";
 }
 
 function playerLabel(player: PlayerId): string {
@@ -282,7 +340,7 @@ function buildModeView(activeMode: Mode): ModeView {
       targetTokenIds: new Set<string>(),
       sourceCellKey: coordKey(pawn),
       handTokenId: null,
-      hint: "Step: choose a highlighted cell.",
+      hint: "Move: choose a highlighted cell along a row, column or diagonal.",
     };
   }
 
@@ -368,10 +426,7 @@ function buildModeView(activeMode: Mode): ModeView {
     targetTokenIds: new Set<string>(),
     sourceCellKey: coordKey(pawn),
     handTokenId: null,
-    hint:
-      activeMode.kind === "tokenSplit"
-        ? `Split: choose a highlighted adjacent cell in ${line}.`
-        : `Movement: choose any highlighted cell in ${line}.`,
+    hint: `Split: choose a highlighted adjacent cell in ${line}.`,
   };
 }
 
@@ -412,6 +467,7 @@ function cellAriaLabel(
 
 function makePawnElement(pawn: Pawn): HTMLSpanElement {
   const pawnEl = make("span", `pawn player-${pawn.owner}`);
+  pawnEl.dataset.pieceId = pawn.id;
   if (game.changedPawnIds.includes(pawn.id)) pawnEl.classList.add("is-changed");
   const empowerBonus = getEmpowerBonus(game, pawn, CONFIG);
   if (empowerBonus > 0) pawnEl.classList.add("is-empowered");
@@ -424,6 +480,7 @@ function makePawnElement(pawn: Pawn): HTMLSpanElement {
 function makeTokenElement(token: ActionToken): HTMLSpanElement {
   const definition = CONFIG.tokens[token.type];
   const tokenEl = make("span", `action-token player-${token.owner}`);
+  tokenEl.dataset.pieceId = token.id;
   if (token.consumed) tokenEl.classList.add("is-consumed");
   else if (definition.passive) tokenEl.classList.add("is-passive");
   tokenEl.setAttribute("aria-hidden", "true");
@@ -431,8 +488,35 @@ function makeTokenElement(token: ActionToken): HTMLSpanElement {
   return tokenEl;
 }
 
+function makeZoneOverlay(zoneIndex: number): HTMLElement {
+  const coords = getZoneCoords(zoneIndex, CONFIG);
+  const overlay = make("div", "zone-overlay");
+  overlay.dataset.zoneIndex = String(zoneIndex);
+  overlay.setAttribute("aria-hidden", "true");
+  if (!coords) return overlay;
+
+  const zoneSize = Math.max(1, Math.floor(CONFIG.zones.size));
+  overlay.style.gridRow = `${coords.row * zoneSize + 2} / span ${zoneSize}`;
+  overlay.style.gridColumn = `${coords.col * zoneSize + 2} / span ${zoneSize}`;
+
+  const controller = getZoneController(game, zoneIndex, CONFIG);
+  overlay.dataset.controller = controller ?? "none";
+  const value = Math.max(0, Math.round(getZoneValue(game, zoneIndex, CONFIG)));
+  const previousValue = zoneBonusPops.get(zoneIndex);
+  if (previousValue !== undefined) overlay.classList.add("has-new-circles");
+
+  const circle = make("span", "zone-circle");
+  circle.dataset.points = String(value);
+  if (value >= 10) circle.classList.add("has-wide-label");
+  if (previousValue !== undefined) circle.classList.add("is-pop");
+  circle.appendChild(make("span", "zone-circle-label", String(value)));
+  overlay.appendChild(circle);
+  return overlay;
+}
+
 function renderBoard(view: ModeView | null): void {
   const size = CONFIG.boardSize;
+  const highlight = lastComputerMove;
   const fragment = document.createDocumentFragment();
 
   for (let gridRow = 0; gridRow < size + 2; gridRow += 1) {
@@ -443,6 +527,8 @@ function renderBoard(view: ModeView | null): void {
       if (onTopOrBottomEdge && onLeftOrRightEdge) {
         const corner = make("div", "corner-cell");
         corner.setAttribute("aria-hidden", "true");
+        corner.style.gridRow = String(gridRow + 1);
+        corner.style.gridColumn = String(gridCol + 1);
         fragment.appendChild(corner);
         continue;
       }
@@ -475,6 +561,8 @@ function renderBoard(view: ModeView | null): void {
       const key = coordKey(coord);
       const cell = make("button", "cell");
       cell.type = "button";
+      cell.style.gridRow = String(gridRow + 1);
+      cell.style.gridColumn = String(gridCol + 1);
       cell.dataset.cellKey = key;
       cell.dataset.row = String(coord.row);
       cell.dataset.col = String(coord.col);
@@ -512,8 +600,39 @@ function renderBoard(view: ModeView | null): void {
 
       if (pawn) cell.appendChild(makePawnElement(pawn));
       if (placedToken) cell.appendChild(makeTokenElement(placedToken));
+      if (highlight?.fromCells.has(key)) {
+        const mark = make("span", "last-move-mark is-from");
+        mark.setAttribute("aria-hidden", "true");
+        cell.appendChild(mark);
+      }
+      if (highlight?.toCells.has(key)) {
+        const mark = make("span", "last-move-mark is-to");
+        mark.setAttribute("aria-hidden", "true");
+        cell.appendChild(mark);
+      }
       fragment.appendChild(cell);
     }
+  }
+
+  const zoneCount = getZoneCount(CONFIG);
+  const zoneSize = Math.max(1, Math.floor(CONFIG.zones.size));
+  const zoneGrid = Math.max(1, Math.ceil(size / zoneSize));
+  for (let boundary = 1; boundary < zoneGrid; boundary += 1) {
+    const line = boundary * zoneSize + 2;
+    const vertical = make("div", "zone-divider is-vertical");
+    vertical.setAttribute("aria-hidden", "true");
+    vertical.style.gridRow = `2 / span ${size}`;
+    vertical.style.gridColumn = `${line} / span 1`;
+    fragment.appendChild(vertical);
+
+    const horizontal = make("div", "zone-divider is-horizontal");
+    horizontal.setAttribute("aria-hidden", "true");
+    horizontal.style.gridRow = `${line} / span 1`;
+    horizontal.style.gridColumn = `2 / span ${size}`;
+    fragment.appendChild(horizontal);
+  }
+  for (let zoneIndex = 0; zoneIndex < zoneCount; zoneIndex += 1) {
+    fragment.appendChild(makeZoneOverlay(zoneIndex));
   }
 
   board.replaceChildren(fragment);
@@ -524,8 +643,205 @@ function idleHintText(): string {
   if (playContext.kind === "online" && playContext.side !== game.currentPlayer) {
     return `Waiting for ${playerLabel(game.currentPlayer)}…`;
   }
-  if (playContext.kind === "online") return "Your turn — tap a pawn, token, or hand token.";
+  if (
+    playContext.kind === "solo" &&
+    (computerThinking || playContext.computerSide === game.currentPlayer)
+  ) {
+    return "Computer is thinking…";
+  }
+  if (playContext.kind === "online" || playContext.kind === "solo") {
+    return "Your turn — tap a pawn, token, or hand token.";
+  }
   return "Tap a pawn, token, or hand token.";
+}
+
+type RoundScoredEvent = Extract<GameEvent, { type: "roundScored" }>;
+
+function syncScoreDisplayFromGame(): void {
+  displayScores = { top: game.scores.top, bottom: game.scores.bottom };
+  displayRound = game.round;
+}
+
+function renderScoreboard(): void {
+  topScoreValue.textContent = String(displayScores.top);
+  bottomScoreValue.textContent = String(displayScores.bottom);
+  roundValue.textContent = String(displayRound);
+  const target = CONFIG.zones.winScore;
+  topScoreChip.setAttribute(
+    "aria-label",
+    `${playerLabel("top")} score: ${displayScores.top} of ${target}`,
+  );
+  bottomScoreChip.setAttribute(
+    "aria-label",
+    `${playerLabel("bottom")} score: ${displayScores.bottom} of ${target}`,
+  );
+  roundChip.setAttribute("aria-label", `Round ${displayRound}`);
+}
+
+function bumpScoreChip(player: PlayerId): void {
+  const chip = player === "top" ? topScoreChip : bottomScoreChip;
+  chip.classList.remove("is-bumped");
+  // Force a reflow so the bump replays for each point.
+  void chip.offsetWidth;
+  chip.classList.add("is-bumped");
+}
+
+function setScoringLock(locked: boolean): void {
+  scoringActive = locked;
+  app.classList.toggle("is-scoring", locked);
+}
+
+function clearScoringTimer(): void {
+  if (scoringTimer !== undefined) {
+    window.clearTimeout(scoringTimer);
+    scoringTimer = undefined;
+  }
+}
+
+function stopScoringSequence(): void {
+  scoringToken += 1;
+  clearScoringTimer();
+  setScoringLock(false);
+  board
+    .querySelectorAll(".zone-overlay.is-scoring")
+    .forEach((element) => element.classList.remove("is-scoring"));
+  board
+    .querySelectorAll(".zone-circle.is-lit")
+    .forEach((element) => element.classList.remove("is-lit"));
+}
+
+function clearZoneBonusPopTimer(): void {
+  if (zoneBonusPopTimer !== undefined) {
+    window.clearTimeout(zoneBonusPopTimer);
+    zoneBonusPopTimer = undefined;
+  }
+}
+
+function clearZoneBonusPopClasses(): void {
+  board
+    .querySelectorAll(".zone-circle.is-pop")
+    .forEach((element) => element.classList.remove("is-pop"));
+  board
+    .querySelectorAll(".zone-overlay.has-new-circles")
+    .forEach((element) => element.classList.remove("has-new-circles"));
+}
+
+/** Mark circles that a kill bonus just added in this action so they pop in. */
+function updateZoneBonusPops(before: GameState, after: GameState): void {
+  clearZoneBonusPopTimer();
+  clearZoneBonusPopClasses();
+  zoneBonusPops = new Map();
+  const count = getZoneCount(CONFIG);
+  for (let zoneIndex = 0; zoneIndex < count; zoneIndex += 1) {
+    if ((after.zoneBonuses[zoneIndex] ?? 0) > (before.zoneBonuses[zoneIndex] ?? 0)) {
+      zoneBonusPops.set(
+        zoneIndex,
+        Math.max(0, Math.round(getZoneValue(before, zoneIndex, CONFIG))),
+      );
+    }
+  }
+  if (zoneBonusPops.size > 0) {
+    zoneBonusPopTimer = window.setTimeout(() => {
+      zoneBonusPopTimer = undefined;
+      zoneBonusPops = new Map();
+      clearZoneBonusPopClasses();
+    }, CONFIG.ui.killBonusPopMs);
+  }
+}
+
+function cancelScoringAnimation(): void {
+  stopScoringSequence();
+  clearZoneBonusPopTimer();
+  zoneBonusPops = new Map();
+  clearZoneBonusPopClasses();
+  syncScoreDisplayFromGame();
+}
+
+/**
+ * Run the end-of-round zone scoring animation: visit each scoring zone in
+ * board order, light its circles one by one and increment the displayed score
+ * once per lit circle, then hand control back through onDone.
+ */
+function startScoringAnimation(event: RoundScoredEvent, onDone: () => void): void {
+  stopScoringSequence();
+  const token = ++scoringToken;
+  setScoringLock(true);
+  const awards = event.awards.filter((award) => award.winner !== null && award.points > 0);
+
+  const finish = (): void => {
+    if (token !== scoringToken) return;
+    scoringTimer = undefined;
+    board
+      .querySelectorAll(".zone-overlay.is-scoring")
+      .forEach((element) => element.classList.remove("is-scoring"));
+    board
+      .querySelectorAll(".zone-circle.is-lit")
+      .forEach((element) => element.classList.remove("is-lit"));
+    setScoringLock(false);
+    displayScores = { top: game.scores.top, bottom: game.scores.bottom };
+    displayRound = game.winner === null ? game.round : event.round;
+    render();
+    onDone();
+  };
+
+  function scheduleZone(index: number): void {
+    if (token !== scoringToken) return;
+    if (index >= awards.length) {
+      scoringTimer = window.setTimeout(finish, CONFIG.ui.scoringFinishDelayMs);
+      return;
+    }
+    const delay = index === 0 ? CONFIG.ui.scoringStartDelayMs : CONFIG.ui.scoringZoneDelayMs;
+    scoringTimer = window.setTimeout(() => beginZone(index), delay);
+  }
+
+  function beginZone(index: number): void {
+    if (token !== scoringToken) return;
+    const award = awards[index];
+    if (!award) {
+      scheduleZone(index + 1);
+      return;
+    }
+    const overlay = board.querySelector<HTMLElement>(
+      `.zone-overlay[data-zone-index="${award.zoneIndex}"]`,
+    );
+    overlay?.classList.add("is-scoring");
+    const points = Math.max(0, Math.round(award.points));
+    const zoneWinner = award.winner;
+    let lit = 0;
+
+    function lightNext(): void {
+      if (token !== scoringToken) return;
+      if (lit >= points) {
+        scoringTimer = window.setTimeout(() => {
+          if (token !== scoringToken) return;
+          overlay?.classList.remove("is-scoring");
+          overlay
+            ?.querySelectorAll(".zone-circle.is-lit")
+            .forEach((element) => element.classList.remove("is-lit"));
+          scheduleZone(index + 1);
+        }, CONFIG.ui.scoringZoneHoldMs);
+        return;
+      }
+      const circle = overlay?.querySelector<HTMLElement>(".zone-circle");
+      if (circle) {
+        // Restart the pulse so every point visibly ticks the single badge.
+        circle.classList.remove("is-lit");
+        void circle.offsetWidth;
+        circle.classList.add("is-lit");
+      }
+      if (zoneWinner) {
+        displayScores[zoneWinner] += 1;
+        renderScoreboard();
+        bumpScoreChip(zoneWinner);
+      }
+      lit += 1;
+      scoringTimer = window.setTimeout(lightNext, CONFIG.ui.scoringCircleDelayMs);
+    }
+
+    lightNext();
+  }
+
+  scheduleZone(0);
 }
 
 function renderHud(view: ModeView | null): void {
@@ -552,8 +868,13 @@ function renderHud(view: ModeView | null): void {
     pips.appendChild(pip);
   }
   movesPips.replaceChildren(pips);
+  renderScoreboard();
 
-  if (game.winner !== null) {
+  if (scoringActive) {
+    hintText.textContent = "Scoring the round…";
+    hintText.classList.remove("is-instruction");
+    cancelBtn.hidden = true;
+  } else if (game.winner !== null) {
     hintText.textContent = "Game over.";
     hintText.classList.remove("is-instruction");
     cancelBtn.hidden = true;
@@ -567,15 +888,21 @@ function renderHud(view: ModeView | null): void {
     cancelBtn.hidden = true;
   }
 
-  undoBtn.disabled = !hasUndoAvailable() || guestIsWaiting();
-  resetBtn.disabled = guestIsWaiting();
+  undoBtn.disabled = scoringActive || !hasUndoAvailable() || guestIsWaiting();
+  resetBtn.disabled = scoringActive || guestIsWaiting();
 }
 
 function renderHand(player: PlayerId): void {
   const section = player === "top" ? topHandSection : bottomHandSection;
   const list = player === "top" ? topHand : bottomHand;
-  const isActivePlayer = game.winner === null && game.currentPlayer === player;
-  const canPick = isActivePlayer && (playContext.kind !== "online" || (playContext.side === player && !guestIsWaiting()));
+  const isActivePlayer =
+    game.winner === null && !scoringActive && game.currentPlayer === player;
+  let canPick = isActivePlayer;
+  if (playContext.kind === "online") {
+    canPick = canPick && playContext.side === player && !guestIsWaiting();
+  } else if (playContext.kind === "solo") {
+    canPick = canPick && playContext.humanSide === player && !computerThinking;
+  }
   section.classList.toggle("is-active", isActivePlayer);
 
   const handTokens = game.tokens.filter(
@@ -642,6 +969,8 @@ function showTurnBanner(player: PlayerId): void {
   ];
   if (playContext.kind === "online") {
     bannerParts.push(player === playContext.side ? "Your move" : "Opponent's move");
+  } else if (playContext.kind === "solo") {
+    bannerParts.push(player === playContext.humanSide ? "Your move" : "Computer's move");
   }
   turnBannerSub.textContent = bannerParts.join(" · ");
   turnBanner.setAttribute("aria-hidden", "false");
@@ -883,7 +1212,15 @@ function openPawnMenu(pawn: Pawn, anchor: DOMRect): void {
     let disabled = false;
 
     if (preview.effect === "charge") {
-      detail = `Gain +${CONFIG.rules.chargeTokenGain} charges`;
+      const gain = getChargeGain(pawn, CONFIG);
+      if (gain <= 0) {
+        disabled = true;
+        detail = `Already at max (${CONFIG.rules.maxPawnCharges} charges)`;
+      } else if (gain < CONFIG.rules.chargeTokenGain) {
+        detail = `Gain +${gain} ${pluralize(gain, "charge")} · max ${CONFIG.rules.maxPawnCharges}`;
+      } else {
+        detail = `Gain +${gain} ${pluralize(gain, "charge")}`;
+      }
     } else if (preview.effect === "attack") {
       if (preview.targetPawnIds.length === 0) {
         disabled = true;
@@ -895,14 +1232,7 @@ function openPawnMenu(pawn: Pawn, anchor: DOMRect): void {
       const line = preview.axis
         ? lineName(preview.axis, tokenLineNumber(pawn, preview.axis))
         : "the token's line";
-      if (preview.effect === "movement") {
-        if (preview.cells.length === 0) {
-          disabled = true;
-          detail = `Blocked on ${line}`;
-        } else {
-          detail = `Move along ${line} until blocked`;
-        }
-      } else if (pawn.charges < CONFIG.rules.splitMinCharges) {
+      if (pawn.charges < CONFIG.rules.splitMinCharges) {
         disabled = true;
         detail = `Needs ${CONFIG.rules.splitMinCharges}+ charges`;
       } else if (preview.cells.length === 0) {
@@ -922,9 +1252,6 @@ function openPawnMenu(pawn: Pawn, anchor: DOMRect): void {
       onSelect: () => {
         if (preview.effect === "charge") {
           performAction({ kind: "tokenActivate", pawnId: pawn.id, tokenId: token.id });
-        } else if (preview.effect === "movement") {
-          mode = { kind: "tokenMoveLine", pawnId: pawn.id, tokenId: token.id };
-          render();
         } else if (preview.effect === "split") {
           mode = { kind: "tokenSplit", pawnId: pawn.id, tokenId: token.id };
           render();
@@ -936,25 +1263,15 @@ function openPawnMenu(pawn: Pawn, anchor: DOMRect): void {
     });
   }
 
-  const stepCost = CONFIG.rules.pawnMoveChargeCost;
   const stepTargets = getRegularMoveTargets(game, pawn.id, CONFIG);
-  const minCharges = stepCost + (CONFIG.rules.allowLastChargeMove ? 0 : 1);
-  let stepDetail: string;
-  let stepDisabled = false;
-
-  if (stepTargets.length === 0) {
-    stepDisabled = true;
-    stepDetail =
-      pawn.charges < minCharges ? `Needs ${minCharges}+ charges` : "No free adjacent cell";
-  } else if (CONFIG.rules.allowLastChargeMove && pawn.charges - stepCost <= 0) {
-    stepDetail = "Spends last charge · pawn is removed";
-  } else {
-    stepDetail = `Costs ${stepCost} ${pluralize(stepCost, "charge")} · adjacent cell`;
-  }
+  const stepDisabled = stepTargets.length === 0;
+  const stepDetail = stepDisabled
+    ? "No legal pawn move"
+    : "Any free cell in 8 directions · no charge cost";
 
   items.push({
     icon: ICONS.step,
-    label: "Step 1 cell",
+    label: "Move pawn",
     detail: stepDetail,
     owner: pawn.owner,
     disabled: stepDisabled,
@@ -1110,6 +1427,15 @@ function openResetConfirm(): void {
 function openGameOverModal(winner: Winner): void {
   const content = make("div", "modal-content");
   const isDraw = winner === "draw";
+  const topAlive = game.pawns.some((pawn) => pawn.owner === "top");
+  const bottomAlive = game.pawns.some((pawn) => pawn.owner === "bottom");
+  const bothAlive = topAlive && bottomAlive;
+  const scoreTieDraw =
+    isDraw &&
+    bothAlive &&
+    game.scores.top >= CONFIG.zones.winScore &&
+    game.scores.bottom >= CONFIG.zones.winScore &&
+    game.scores.top === game.scores.bottom;
 
   const emblem = make("div", `modal-emblem${isDraw ? " is-draw" : ` player-${winner}`}`);
   if (isDraw) {
@@ -1124,12 +1450,36 @@ function openGameOverModal(winner: Winner): void {
     emblem.appendChild(icon);
   }
 
-  const titleText = isDraw ? "Stalemate" : `${playerLabel(winner)} wins`;
+  const solo = playContext.kind === "solo" ? playContext : null;
+  const humanWon = solo !== null && !isDraw && winner === solo.humanSide;
+  const titleText = isDraw
+    ? scoreTieDraw
+      ? "Draw"
+      : "Stalemate"
+    : solo !== null
+      ? humanWon
+        ? "You win"
+        : `${AI_CONFIG.label} wins`
+      : `${playerLabel(winner)} wins`;
   const kickerText = isDraw ? "Draw" : "Game over";
   const title = make("h2", `modal-title${isDraw ? "" : ` player-${winner}`}`, titleText);
   const text = isDraw
-    ? `No legal manoeuvre remains for ${playerLabel(otherPlayer(game.currentPlayer))}.`
-    : `${playerLabel(otherPlayer(winner))} has no pawns left.`;
+    ? !topAlive && !bottomAlive
+      ? "Both armies were destroyed."
+      : scoreTieDraw
+        ? `Scores are level at ${game.scores.top}.`
+        : `No legal manoeuvre remains for ${playerLabel(otherPlayer(game.currentPlayer))}.`
+    : bothAlive
+      ? solo !== null
+        ? humanWon
+          ? `You reached ${game.scores[winner]} points.`
+          : `${AI_CONFIG.label} reached ${game.scores[winner]} points.`
+        : `${playerLabel(winner)} reached ${game.scores[winner]} points.`
+      : solo !== null
+        ? humanWon
+          ? `${AI_CONFIG.label} has no pawns left.`
+          : "You have no pawns left."
+        : `${playerLabel(otherPlayer(winner))} has no pawns left.`;
 
   content.append(
     emblem,
@@ -1151,8 +1501,10 @@ function openGameOverModal(winner: Winner): void {
   content.appendChild(actions);
 
   const label = isDraw
-    ? "Draw — stalemate"
-    : `Game over — ${playerLabel(winner)} wins`;
+    ? scoreTieDraw
+      ? "Draw — score tie"
+      : "Draw — stalemate"
+    : `Game over — ${titleText}`;
   openModal(content, { dismissible: false, label });
 }
 
@@ -1186,6 +1538,13 @@ function renderSessionBar(): void {
   if (playContext.kind === "local") {
     onlineBar.dataset.mode = "local";
     onlineLabel.textContent = "Local mode · pass & play";
+    leaveMatchBtn.textContent = "Menu";
+    return;
+  }
+
+  if (playContext.kind === "solo") {
+    onlineBar.dataset.mode = "solo";
+    onlineLabel.textContent = `Single player · you are ${playerLabel(playContext.humanSide)}`;
     leaveMatchBtn.textContent = "Menu";
     return;
   }
@@ -1301,6 +1660,7 @@ function beginAttempt(title: string, text: string): PendingAttempt {
 
 function showHome(options: { prefillCode?: string; notice?: string } = {}): void {
   cancelPendingSetup();
+  cancelComputerMove();
   waitingForHost = false;
   playContext = { kind: "home" };
   renderSessionBar();
@@ -1319,7 +1679,7 @@ function showHome(options: { prefillCode?: string; notice?: string } = {}): void
     make(
       "p",
       "modal-text",
-      "Play locally on one phone, or start an online match and send the code to a friend.",
+      "Play against the computer, share one phone with a friend, or start an online match.",
     ),
   );
 
@@ -1329,7 +1689,12 @@ function showHome(options: { prefillCode?: string; notice?: string } = {}): void
 
   const actions = make("div", "home-actions");
   actions.appendChild(
-    makeButton("btn btn-primary", "Create online match", () => {
+    makeButton("btn btn-primary", "Play against computer", () => {
+      startSoloGame();
+    }),
+  );
+  actions.appendChild(
+    makeButton("btn btn-secondary", "Create online match", () => {
       void createOnlineMatch();
     }),
   );
@@ -1374,6 +1739,7 @@ function showHome(options: { prefillCode?: string; notice?: string } = {}): void
 
 function startLocalGame(): void {
   cancelPendingSetup();
+  cancelComputerMove();
   waitingForHost = false;
   onlineCanUndo = false;
   mode = null;
@@ -1384,9 +1750,34 @@ function startLocalGame(): void {
   hideTurnBanner();
   history = [];
   game = createInitialState(CONFIG);
+  cancelScoringAnimation();
   clearInviteQuery();
   render();
   showTurnBanner(game.currentPlayer);
+}
+
+function startSoloGame(): void {
+  cancelPendingSetup();
+  cancelComputerMove();
+  waitingForHost = false;
+  onlineCanUndo = false;
+  mode = null;
+  playContext = {
+    kind: "solo",
+    humanSide: SOLO_HUMAN_SIDE,
+    computerSide: otherPlayer(SOLO_HUMAN_SIDE),
+  };
+  closePopover();
+  closeModal();
+  clearToast();
+  hideTurnBanner();
+  history = [];
+  game = createInitialState(CONFIG);
+  cancelScoringAnimation();
+  clearInviteQuery();
+  render();
+  showTurnBanner(game.currentPlayer);
+  scheduleComputerMoveIfNeeded();
 }
 
 function showHostLobby(host: HostLink): void {
@@ -1447,6 +1838,7 @@ function showHostLobby(host: HostLink): void {
 
 function startHostSession(host: HostLink): void {
   pendingHost = null;
+  cancelComputerMove();
   closePopover();
   closeModal();
   clearToast();
@@ -1456,6 +1848,7 @@ function startHostSession(host: HostLink): void {
   onlineCanUndo = false;
   history = [];
   game = createInitialState(CONFIG);
+  cancelScoringAnimation();
   playContext = {
     kind: "online",
     role: "host",
@@ -1476,6 +1869,7 @@ function startHostSession(host: HostLink): void {
 }
 
 function startGuestSession(link: GuestLink, welcome: WelcomeMessage): void {
+  cancelComputerMove();
   closePopover();
   closeModal();
   clearToast();
@@ -1485,6 +1879,7 @@ function startGuestSession(link: GuestLink, welcome: WelcomeMessage): void {
   history = [];
   onlineCanUndo = welcome.canUndo;
   game = welcome.state;
+  cancelScoringAnimation();
   playContext = {
     kind: "online",
     role: "guest",
@@ -1600,10 +1995,11 @@ function openLeaveConfirm(): void {
 }
 
 function openLocalLeaveConfirm(): void {
-  if (modalOpen || playContext.kind !== "local") return;
+  if (modalOpen || (playContext.kind !== "local" && playContext.kind !== "solo")) return;
+  const solo = playContext.kind === "solo";
   const content = make("div", "modal-content");
   content.append(
-    make("span", "modal-kicker", "Local mode"),
+    make("span", "modal-kicker", solo ? "Single player" : "Local mode"),
     make("h2", "modal-title", "Back to menu?"),
     make("p", "modal-text", "The current board and undo history will be lost."),
   );
@@ -1618,6 +2014,7 @@ function openLocalLeaveConfirm(): void {
 
 function leaveCurrentSession(): void {
   const context = playContext;
+  cancelComputerMove();
   playContext = { kind: "home" };
   waitingForHost = false;
   onlineCanUndo = false;
@@ -1635,6 +2032,7 @@ function leaveCurrentSession(): void {
   hideTurnBanner();
   history = [];
   game = createInitialState(CONFIG);
+  cancelScoringAnimation();
   cancelPendingSetup();
   render();
   showHome();
@@ -1657,6 +2055,7 @@ function handleConnectionLost(message: string): void {
   waitingForHost = false;
   mode = null;
   closePopover();
+  cancelScoringAnimation();
   render();
   openDisconnectedModal(message);
 }
@@ -1705,18 +2104,45 @@ function applyRemoteState(message: StateMessage): void {
   const effect = message.effect;
 
   if (effect.kind === "action") {
+    const before = game;
     closePopover();
     closeModal();
     clearToast();
     hideTurnBanner();
     mode = null;
     game = message.state;
+    const scoringEvent = effect.events.find(
+      (event): event is RoundScoredEvent => event.type === "roundScored",
+    );
+    const animateScoring =
+      scoringEvent !== undefined &&
+      scoringEvent.awards.some((award) => award.winner !== null && award.points > 0);
+    if (animateScoring && scoringEvent) {
+      displayScores = { top: scoringEvent.scoresBefore.top, bottom: scoringEvent.scoresBefore.bottom };
+      displayRound = scoringEvent.round;
+    } else {
+      cancelScoringAnimation();
+    }
+    updateZoneBonusPops(before, game);
+    if (animateScoring && scoringEvent) {
+      startScoringAnimation(scoringEvent, () => {
+        handleResult(
+          { state: game, events: effect.events, combat: effect.combat },
+          { skipCombatToast: true },
+        );
+      });
+    }
     render();
-    handleResult({ state: game, events: effect.events, combat: effect.combat });
+    if (animateScoring && scoringEvent) {
+      if (effect.combat) showCombatToast(effect.combat);
+    } else {
+      handleResult({ state: game, events: effect.events, combat: effect.combat });
+    }
     return;
   }
 
   game = message.state;
+  cancelScoringAnimation();
   closePopover();
   hideTurnBanner();
   mode = null;
@@ -1740,7 +2166,10 @@ function applyRemoteState(message: StateMessage): void {
 //  Game flow
 // ─────────────────────────────────────────────────────────────────────────────
 
-function handleResult(result: Pick<SuccessfulActionResult, "state" | "events" | "combat">): void {
+function handleResult(
+  result: Pick<SuccessfulActionResult, "state" | "events" | "combat">,
+  options: { skipCombatToast?: boolean } = {},
+): void {
   const turnStarted = result.events.find(
     (event): event is Extract<GameEvent, { type: "turnStarted" }> =>
       event.type === "turnStarted",
@@ -1755,7 +2184,7 @@ function handleResult(result: Pick<SuccessfulActionResult, "state" | "events" | 
     return;
   }
 
-  if (result.combat) {
+  if (!options.skipCombatToast && result.combat) {
     showCombatToast(result.combat);
   } else if (autoPassed) {
     showToast(
@@ -1767,17 +2196,240 @@ function handleResult(result: Pick<SuccessfulActionResult, "state" | "events" | 
   if (turnStarted) showTurnBanner(turnStarted.player);
 }
 
-function performAction(action: Manoeuvre, options: { fromRemote?: boolean } = {}): void {
-  const fromRemote = options.fromRemote === true;
-  const context = playContext;
+function buildComputerMoveHighlight(
+  action: Manoeuvre,
+  before: GameState,
+  after: GameState,
+): ComputerMoveHighlight {
+  const fromCells = new Set<string>();
+  const toCells = new Set<string>();
+  const slides: ComputerMoveSlide[] = [];
+  let description = "Computer made a manoeuvre.";
 
-  if (!fromRemote) {
+  const addTokenCell = (token: ActionToken | undefined, cells: Set<string>): void => {
+    const coord = token ? tokenCoord(token) : null;
+    if (coord) cells.add(coordKey(coord));
+  };
+
+  switch (action.kind) {
+    case "pawnMove": {
+      const pawn = findPawn(before, action.pawnId);
+      if (pawn) {
+        const fromKey = coordKey(pawn);
+        fromCells.add(fromKey);
+        slides.push({ pieceId: pawn.id, kind: "pawn", fromKey });
+      }
+      toCells.add(coordKey(action.to));
+      description = "Computer moved a pawn.";
+      break;
+    }
+
+    case "tokenActivate": {
+      const pawn = findPawn(before, action.pawnId);
+      const token = findToken(before, action.tokenId);
+      const tokenName = token ? CONFIG.tokens[token.type].name : "";
+      if (pawn) fromCells.add(coordKey(pawn));
+      addTokenCell(token, toCells);
+
+      if (token?.type === "charge") {
+        description = "Computer used Charge on a pawn.";
+      } else if (token?.type === "split") {
+        if (action.to) toCells.add(coordKey(action.to));
+        description = "Computer split a pawn.";
+      } else if (token?.type === "attack") {
+        const target =
+          (action.targetPawnId ? findPawn(before, action.targetPawnId) : undefined) ??
+          (action.targetPawnId ? findPawn(after, action.targetPawnId) : undefined);
+        if (target) toCells.add(coordKey(target));
+        description = "Computer attacked with a pawn.";
+      } else {
+        description = tokenName ? `Computer used ${tokenName}.` : "Computer activated a token.";
+      }
+      break;
+    }
+
+    case "tokenPlace": {
+      const token = findToken(before, action.tokenId) ?? findToken(after, action.tokenId);
+      const tokenName = token ? CONFIG.tokens[token.type].name : "";
+      toCells.add(coordKey(action.to));
+      description = tokenName
+        ? `Computer placed ${articleFor(tokenName)} ${tokenName} token.`
+        : "Computer placed a token.";
+      break;
+    }
+
+    case "tokenStep": {
+      const token = findToken(before, action.tokenId);
+      const coord = token ? tokenCoord(token) : null;
+      if (token && coord) {
+        const fromKey = coordKey(coord);
+        fromCells.add(fromKey);
+        slides.push({ pieceId: token.id, kind: "token", fromKey });
+      }
+      toCells.add(coordKey(action.to));
+      const tokenName = token ? CONFIG.tokens[token.type].name : "";
+      description = tokenName
+        ? `Computer moved ${articleFor(tokenName)} ${tokenName} token.`
+        : "Computer moved a token.";
+      break;
+    }
+
+    case "tokenFlip": {
+      const token = findToken(before, action.tokenId) ?? findToken(after, action.tokenId);
+      addTokenCell(token, toCells);
+      const tokenName = token ? CONFIG.tokens[token.type].name : "";
+      description = tokenName
+        ? `Computer flipped ${articleFor(tokenName)} ${tokenName} token.`
+        : "Computer flipped a token.";
+      break;
+    }
+
+    case "tokenSwap": {
+      for (const tokenId of [action.tokenId, action.withTokenId]) {
+        const token = findToken(before, tokenId);
+        const coord = token ? tokenCoord(token) : null;
+        if (!token || !coord) continue;
+        const fromKey = coordKey(coord);
+        toCells.add(fromKey);
+        slides.push({ pieceId: token.id, kind: "token", fromKey });
+      }
+      description = "Computer inverted two tokens.";
+      break;
+    }
+  }
+
+  return { fromCells, toCells, slides, description };
+}
+
+function clearComputerMoveHighlight(): void {
+  if (lastComputerMoveTimer !== undefined) {
+    window.clearTimeout(lastComputerMoveTimer);
+    lastComputerMoveTimer = undefined;
+  }
+  lastComputerMove = null;
+}
+
+function startComputerMoveHighlight(highlight: ComputerMoveHighlight): void {
+  clearComputerMoveHighlight();
+  lastComputerMove = highlight;
+  lastComputerMoveTimer = window.setTimeout(() => {
+    lastComputerMoveTimer = undefined;
+    lastComputerMove = null;
+    // Avoid rebuilding the board mid-scoring-animation; the animation's
+    // final render will pick up the cleared highlight.
+    if (!scoringActive) render();
+  }, CONFIG.ui.computerMoveHighlightMs);
+}
+
+/** Slide moved pawns/tokens from their previous cell to the new one (transform-free so board rotation still works). */
+function animateComputerMoveSlides(highlight: ComputerMoveHighlight): void {
+  if (highlight.slides.length === 0) return;
+  if (window.matchMedia("(prefers-reduced-motion: reduce)").matches) return;
+
+  for (const slide of highlight.slides) {
+    const pieceSelector = slide.kind === "pawn" ? ".pawn" : ".action-token";
+    const piece = board.querySelector<HTMLElement>(
+      `${pieceSelector}[data-piece-id="${slide.pieceId}"]`,
+    );
+    const fromCell = board.querySelector<HTMLElement>(
+      `.cell[data-cell-key="${slide.fromKey}"]`,
+    );
+    const toCell = piece?.closest<HTMLElement>(".cell") ?? null;
+    if (!piece || !fromCell || !toCell) continue;
+    if (typeof piece.animate !== "function") continue;
+    const dx = fromCell.offsetLeft - toCell.offsetLeft;
+    const dy = fromCell.offsetTop - toCell.offsetTop;
+    if (dx === 0 && dy === 0) continue;
+    piece.animate(
+      [{ translate: `${dx}px ${dy}px` }, { translate: "0px 0px" }],
+      { duration: 280, easing: "cubic-bezier(0.22, 0.8, 0.3, 1)" },
+    );
+  }
+}
+
+function cancelComputerMove(): void {
+  if (computerTimer !== undefined) {
+    window.clearTimeout(computerTimer);
+    computerTimer = undefined;
+  }
+  computerToken += 1;
+  computerThinking = false;
+  clearComputerMoveHighlight();
+}
+
+/**
+ * In single-player mode, queue the computer's next manoeuvre whenever it is
+ * the computer's turn. Applying a manoeuvre calls this again, so a full turn
+ * of two manoeuvres (and any turn that starts after the human's move) is
+ * played one step at a time with a re-render in between.
+ */
+function scheduleComputerMoveIfNeeded(delayMs: number = AI_CONFIG.moveDelayMs): void {
+  if (playContext.kind !== "solo") return;
+  if (scoringActive) return;
+  if (game.winner !== null) return;
+  if (game.currentPlayer !== playContext.computerSide) return;
+  if (computerTimer !== undefined) return;
+
+  const token = ++computerToken;
+  computerThinking = true;
+  render();
+
+  const run = (): void => {
+    computerTimer = undefined;
+    if (token !== computerToken) return;
+    if (
+      playContext.kind !== "solo" ||
+      scoringActive ||
+      game.winner !== null ||
+      game.currentPlayer !== playContext.computerSide
+    ) {
+      computerThinking = false;
+      render();
+      return;
+    }
+    // A confirmation dialog is open: wait for it to be dismissed instead of
+    // moving behind it.
+    if (modalOpen) {
+      computerTimer = window.setTimeout(run, AI_CONFIG.moveDelayMs);
+      return;
+    }
+    const result = chooseComputerMove(game, CONFIG, {
+      maxDepth: AI_CONFIG.maxDepth,
+      timeBudgetMs: AI_CONFIG.timeBudgetMs,
+      temperature: AI_CONFIG.temperature,
+      weights: AI_CONFIG.weights,
+    });
+    if (token !== computerToken) return;
+    computerThinking = false;
+    if (!result.move) {
+      render();
+      return;
+    }
+    performAction(result.move, { fromComputer: true });
+  };
+
+  computerTimer = window.setTimeout(run, delayMs);
+}
+
+function performAction(
+  action: Manoeuvre,
+  options: { fromRemote?: boolean; fromComputer?: boolean } = {},
+): void {
+  const fromRemote = options.fromRemote === true;
+  const fromComputer = options.fromComputer === true;
+  const context = playContext;
+  if (scoringActive) return;
+
+  if (!fromRemote && !fromComputer) {
     if (modalOpen || game.winner !== null) return;
     if (context.kind === "online" && context.side !== game.currentPlayer) {
       showToast(`Waiting for ${playerLabel(game.currentPlayer)}…`, { kind: "info" });
       return;
     }
     if (context.kind === "online" && waitingForHost) return;
+    if (context.kind === "solo" && (context.humanSide !== game.currentPlayer || computerThinking)) {
+      return;
+    }
 
     if (context.kind === "online" && context.role === "guest") {
       waitingForHost = true;
@@ -1804,6 +2456,8 @@ function performAction(action: Manoeuvre, options: { fromRemote?: boolean } = {}
           effect: { kind: "sync" },
         });
       }
+    } else if (fromComputer) {
+      showToast("The computer could not make a move.", { kind: "error" });
     } else {
       showToast(result.error, { kind: "error" });
     }
@@ -1812,7 +2466,12 @@ function performAction(action: Manoeuvre, options: { fromRemote?: boolean } = {}
 
   closePopover();
   if (fromRemote) closeModal();
-  clearToast();
+  // Let a battle report finish its own timer while the computer plays its
+  // next manoeuvre; a new combat report replaces it, and game-over dialogs
+  // clear the toast themselves. Other notices are cleared as usual.
+  const keepCombatToast =
+    fromComputer && toastHost.querySelector(".toast-combat") !== null;
+  if (!keepCombatToast) clearToast();
   hideTurnBanner();
   mode = null;
   waitingForHost = false;
@@ -1822,12 +2481,69 @@ function performAction(action: Manoeuvre, options: { fromRemote?: boolean } = {}
     history.splice(0, history.length - CONFIG.ui.historyLimit);
   }
 
+  const scoringEvent = result.events.find(
+    (event): event is RoundScoredEvent => event.type === "roundScored",
+  );
+  const animateScoring =
+    scoringEvent !== undefined &&
+    scoringEvent.awards.some((award) => award.winner !== null && award.points > 0);
+  if (animateScoring && scoringEvent) {
+    displayScores = {
+      top: scoringEvent.scoresBefore.top,
+      bottom: scoringEvent.scoresBefore.bottom,
+    };
+    displayRound = scoringEvent.round;
+  } else {
+    syncScoreDisplayFromGame();
+  }
+  updateZoneBonusPops(before, game);
+
+  let shownComputerMove: ComputerMoveHighlight | null = null;
+  if (fromComputer) {
+    if (result.state.winner === null) {
+      shownComputerMove = buildComputerMoveHighlight(action, before, result.state);
+      startComputerMoveHighlight(shownComputerMove);
+    } else {
+      clearComputerMoveHighlight();
+    }
+  } else {
+    clearComputerMoveHighlight();
+  }
+
+  const nextComputerDelay = fromComputer
+    ? CONFIG.ui.computerMoveHighlightMs
+    : AI_CONFIG.moveDelayMs;
+  if (animateScoring && scoringEvent) {
+    startScoringAnimation(scoringEvent, () => {
+      handleResult(result, { skipCombatToast: true });
+      scheduleComputerMoveIfNeeded(nextComputerDelay);
+    });
+  }
+
   render();
-  handleResult(result);
   broadcastHostState({ kind: "action", events: result.events, combat: result.combat });
+
+  if (shownComputerMove) {
+    const autoPassed = result.events.some((event) => event.type === "autoPassed");
+    if (result.combat === null && !autoPassed && toastHost.childElementCount === 0) {
+      showToast(shownComputerMove.description, {
+        kind: "info",
+        durationMs: CONFIG.ui.computerMoveHighlightMs,
+      });
+    }
+    animateComputerMoveSlides(shownComputerMove);
+  }
+
+  if (animateScoring && scoringEvent) {
+    if (result.combat) showCombatToast(result.combat);
+  } else {
+    handleResult(result);
+    scheduleComputerMoveIfNeeded(nextComputerDelay);
+  }
 }
 
 function resetGame(): void {
+  if (scoringActive) return;
   const context = playContext;
 
   if (context.kind === "online" && context.role === "guest") {
@@ -1843,6 +2559,7 @@ function resetGame(): void {
     return;
   }
 
+  cancelComputerMove();
   closePopover();
   closeModal();
   clearToast();
@@ -1852,12 +2569,15 @@ function resetGame(): void {
   onlineCanUndo = false;
   history = [];
   game = createInitialState(CONFIG);
+  cancelScoringAnimation();
   render();
   showTurnBanner(game.currentPlayer);
   broadcastHostState({ kind: "reset" });
+  scheduleComputerMoveIfNeeded();
 }
 
 function undoLast(): void {
+  if (scoringActive) return;
   const context = playContext;
 
   if (context.kind === "online" && context.role === "guest") {
@@ -1873,6 +2593,38 @@ function undoLast(): void {
     return;
   }
 
+  if (context.kind === "solo") {
+    cancelComputerMove();
+    if (history.length === 0) return;
+    // Roll back to the start of the human's most recent turn, undoing both
+    // the computer's reply and any manoeuvres the human had already made in
+    // the current turn, so the computer does not immediately replay its move.
+    let previous = history.pop();
+    while (
+      history.length > 0 &&
+      previous !== undefined &&
+      !(
+        previous.currentPlayer === context.humanSide &&
+        previous.manoeuvresLeft === CONFIG.rules.manoeuvresPerTurn &&
+        previous.winner === null
+      )
+    ) {
+      previous = history.pop();
+    }
+    if (!previous) return;
+    closePopover();
+    closeModal();
+    clearToast();
+    hideTurnBanner();
+    mode = null;
+    game = previous;
+    cancelScoringAnimation();
+    render();
+    showToast("Turn rolled back.", { kind: "info" });
+    scheduleComputerMoveIfNeeded();
+    return;
+  }
+
   const previous = history.pop();
   if (!previous) return;
   closePopover();
@@ -1881,13 +2633,14 @@ function undoLast(): void {
   hideTurnBanner();
   mode = null;
   game = previous;
+  cancelScoringAnimation();
   render();
   showToast("Manoeuvre undone.", { kind: "info" });
   broadcastHostState({ kind: "undo" });
 }
 
 function cancelMode(): void {
-  if (mode === null) return;
+  if (mode === null || scoringActive) return;
   mode = null;
   hideTurnBanner();
   render();
@@ -1902,8 +2655,14 @@ function rejectTarget(): void {
 }
 
 function selectHandToken(token: ActionToken): void {
-  if (modalOpen || game.winner !== null) return;
+  if (modalOpen || scoringActive || game.winner !== null) return;
   if (playContext.kind === "online" && (playContext.side !== game.currentPlayer || waitingForHost)) {
+    return;
+  }
+  if (
+    playContext.kind === "solo" &&
+    (playContext.humanSide !== game.currentPlayer || computerThinking)
+  ) {
     return;
   }
   if (token.owner !== game.currentPlayer) return;
@@ -1928,8 +2687,14 @@ function selectHandToken(token: ActionToken): void {
 
 function handleHandClick(event: MouseEvent): void {
   const target = event.target;
-  if (!(target instanceof Element) || modalOpen || game.winner !== null) return;
+  if (!(target instanceof Element) || modalOpen || scoringActive || game.winner !== null) return;
   if (playContext.kind === "online" && (playContext.side !== game.currentPlayer || waitingForHost)) {
+    return;
+  }
+  if (
+    playContext.kind === "solo" &&
+    (playContext.humanSide !== game.currentPlayer || computerThinking)
+  ) {
     return;
   }
   const button = target.closest<HTMLButtonElement>(".hand-token");
@@ -1942,13 +2707,20 @@ function handleHandClick(event: MouseEvent): void {
 
 function handleBoardClick(event: MouseEvent): void {
   const target = event.target;
-  if (!(target instanceof Element) || modalOpen || game.winner !== null) return;
+  if (!(target instanceof Element) || modalOpen || scoringActive || game.winner !== null) return;
   if (playContext.kind === "online") {
     if (playContext.side !== game.currentPlayer) {
       showToast(`Waiting for ${playerLabel(game.currentPlayer)}…`, { kind: "info" });
       return;
     }
     if (waitingForHost) return;
+  }
+  if (
+    playContext.kind === "solo" &&
+    (playContext.humanSide !== game.currentPlayer || computerThinking)
+  ) {
+    showToast("Computer is thinking…", { kind: "info" });
+    return;
   }
   const cell = target.closest<HTMLButtonElement>(".cell");
   if (!cell || !board.contains(cell)) return;
@@ -1972,7 +2744,6 @@ function handleBoardClick(event: MouseEvent): void {
           rejectTarget();
         }
         return;
-      case "tokenMoveLine":
       case "tokenSplit":
         if (view.targetCells.has(key)) {
           performAction({
@@ -2069,16 +2840,16 @@ function scheduleFit(): void {
 
 function bindEvents(): void {
   undoBtn.addEventListener("click", () => {
-    if (modalOpen || popoverOpen) return;
+    if (modalOpen || popoverOpen || scoringActive) return;
     undoLast();
   });
   resetBtn.addEventListener("click", () => {
-    if (modalOpen || popoverOpen) return;
+    if (modalOpen || popoverOpen || scoringActive) return;
     openResetConfirm();
   });
   leaveMatchBtn.addEventListener("click", () => {
-    if (modalOpen || popoverOpen) return;
-    if (playContext.kind === "local") openLocalLeaveConfirm();
+    if (modalOpen || popoverOpen || scoringActive) return;
+    if (playContext.kind === "local" || playContext.kind === "solo") openLocalLeaveConfirm();
     else openLeaveConfirm();
   });
   cancelBtn.addEventListener("click", cancelMode);
@@ -2139,6 +2910,8 @@ function init(): void {
   resetBtn.innerHTML = ICONS.restart;
   topHandLabel.textContent = `${playerLabel("top")} hand`;
   bottomHandLabel.textContent = `${playerLabel("bottom")} hand`;
+  topScoreLabel.textContent = playerLabel("top");
+  bottomScoreLabel.textContent = playerLabel("bottom");
   topHandSection.setAttribute("aria-label", `${playerLabel("top")} player's hand`);
   bottomHandSection.setAttribute("aria-label", `${playerLabel("bottom")} player's hand`);
   bindEvents();

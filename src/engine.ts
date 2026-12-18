@@ -10,6 +10,7 @@ import type {
   GameState,
   Pawn,
   PlayerId,
+  ZoneAward,
   Winner,
 } from "./types.ts";
 
@@ -35,15 +36,24 @@ export type GameEvent =
   | { type: "turnEnded"; player: PlayerId; reason: "manoeuvresSpent" | "noManoeuvres" }
   | { type: "turnStarted"; player: PlayerId }
   | { type: "autoPassed"; player: PlayerId }
+  | {
+      type: "roundScored";
+      /** Round number that was just scored (starts at 1). */
+      round: number;
+      /** One entry per board zone, in row-major order. */
+      awards: ZoneAward[];
+      scoresBefore: Record<PlayerId, number>;
+      scoresAfter: Record<PlayerId, number>;
+    }
   | { type: "gameOver"; winner: PlayerId }
   | { type: "draw" };
 
 export interface ActivationPreview {
-  effect: "movement" | "charge" | "attack" | "split";
+  effect: "charge" | "attack" | "split";
   tokenId: string;
-  /** Axis the pawn can move along (movement) or the split spawns along (split). */
+  /** Axis the split spawns along. */
   axis: Axis | null;
-  /** Candidate destination cells for movement / split. */
+  /** Candidate destination cells for split. */
   cells: Coord[];
   /** Candidate enemy pawns for attack. */
   targetPawnIds: string[];
@@ -201,47 +211,81 @@ function getAdjacentCells(coord: Coord, axis: Axis, size: number): Coord[] {
   return deltas.filter((cell) => isInsideBoard(cell, size));
 }
 
-function getNeighbourCells(coord: Coord, size: number): Coord[] {
-  const cells: Coord[] = [];
-  for (let rowOffset = -1; rowOffset <= 1; rowOffset += 1) {
-    for (let colOffset = -1; colOffset <= 1; colOffset += 1) {
-      if (rowOffset === 0 && colOffset === 0) continue;
-      const cell = { row: coord.row + rowOffset, col: coord.col + colOffset };
-      if (isInsideBoard(cell, size)) cells.push(cell);
-    }
-  }
-  return cells;
+// ─────────────────────────────────────────────────────────────────────────────
+//  Board zones (2x2 scoring subgrids)
+// ─────────────────────────────────────────────────────────────────────────────
+
+/** Number of scoring zones along each side of the board. */
+export function getZoneGridSize(config: GameConfig): number {
+  const zoneSize = Math.max(1, Math.floor(config.zones.size));
+  return Math.ceil(config.boardSize / zoneSize);
 }
 
-/**
- * Movement-token destinations on a board line: every free cell in both
- * directions, stopping before the first pawn (of either owner) in each
- * direction. Pawns are obstacles, so they also block cells beyond them.
- */
-function getMovementCells(state: GameState, pawn: Pawn, axis: Axis, size: number): Coord[] {
-  const cells: Coord[] = [];
-  const offsets =
-    axis === "row"
-      ? [
-          { row: 0, col: -1 },
-          { row: 0, col: 1 },
-        ]
-      : [
-          { row: -1, col: 0 },
-          { row: 1, col: 0 },
-        ];
+/** Number of scoring zones on the board (row-major order). */
+export function getZoneCount(config: GameConfig): number {
+  const grid = getZoneGridSize(config);
+  return grid * grid;
+}
 
-  for (const offset of offsets) {
-    let row = pawn.row + offset.row;
-    let col = pawn.col + offset.col;
-    while (isInsideBoard({ row, col }, size)) {
-      if (getPawnAt(state, row, col)) break;
-      cells.push({ row, col });
-      row += offset.row;
-      col += offset.col;
+/** Zone-grid coordinate containing a board cell, or null outside the board. */
+export function getBoardZone(row: number, col: number, config: GameConfig): Coord | null {
+  if (!isInsideBoard({ row, col }, config.boardSize)) return null;
+  const zoneSize = Math.max(1, Math.floor(config.zones.size));
+  return { row: Math.floor(row / zoneSize), col: Math.floor(col / zoneSize) };
+}
+
+/** Row-major zone index containing a board cell, or -1 outside the board. */
+export function getZoneIndexAt(row: number, col: number, config: GameConfig): number {
+  const zone = getBoardZone(row, col, config);
+  if (!zone) return -1;
+  return zone.row * getZoneGridSize(config) + zone.col;
+}
+
+export function getZoneCoords(zoneIndex: number, config: GameConfig): Coord | null {
+  const grid = getZoneGridSize(config);
+  if (!Number.isInteger(zoneIndex) || zoneIndex < 0 || zoneIndex >= grid * grid) return null;
+  return { row: Math.floor(zoneIndex / grid), col: zoneIndex % grid };
+}
+
+/** Configured base point value of a zone, defaulting to 0 outside the table. */
+export function getZoneBaseValue(config: GameConfig, zoneRow: number, zoneCol: number): number {
+  return config.zones.values[zoneRow]?.[zoneCol] ?? 0;
+}
+
+/** Current value of a zone: base value + its capped kill bonus. */
+export function getZoneValue(state: GameState, zoneIndex: number, config: GameConfig): number {
+  const coords = getZoneCoords(zoneIndex, config);
+  if (!coords) return 0;
+  const base = getZoneBaseValue(config, coords.row, coords.col);
+  const cap = Math.max(0, config.zones.killBonusCap);
+  const bonus = Math.min(Math.max(0, state.zoneBonuses[zoneIndex] ?? 0), cap);
+  return base + bonus;
+}
+
+/** Sum of each player's pawn charges inside a zone. */
+export function getZoneChargeTotals(
+  state: GameState,
+  zoneIndex: number,
+  config: GameConfig,
+): Record<PlayerId, number> {
+  const totals: Record<PlayerId, number> = { top: 0, bottom: 0 };
+  for (const pawn of state.pawns) {
+    if (getZoneIndexAt(pawn.row, pawn.col, config) === zoneIndex) {
+      totals[pawn.owner] += pawn.charges;
     }
   }
-  return cells;
+  return totals;
+}
+
+/** Player with strictly more charges in a zone, or null on a tie or empty zone. */
+export function getZoneController(
+  state: GameState,
+  zoneIndex: number,
+  config: GameConfig,
+): PlayerId | null {
+  const totals = getZoneChargeTotals(state, zoneIndex, config);
+  if (totals.top === totals.bottom) return null;
+  return totals.top > totals.bottom ? "top" : "bottom";
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -305,11 +349,16 @@ export function getAlignedTokensForPawn(
 //  Candidate generators (shared by validation, move generation and the UI)
 // ─────────────────────────────────────────────────────────────────────────────
 
-function canPawnPayStep(pawn: Pawn, config: GameConfig): boolean {
-  const cost = config.rules.pawnMoveChargeCost;
-  if (pawn.charges < cost) return false;
-  const remaining = pawn.charges - cost;
-  return remaining > 0 || (config.rules.allowLastChargeMove && remaining === 0);
+/**
+ * Charges a Charge token would add to this pawn after applying the hard
+ * per-pawn cap. Zero means the pawn is already at the maximum and cannot be
+ * charged.
+ */
+export function getChargeGain(pawn: Pawn, config: GameConfig): number {
+  const gain = Math.max(0, config.rules.chargeTokenGain);
+  const ceiling = Math.max(config.rules.maxPawnCharges, pawn.charges);
+  const after = Math.min(pawn.charges + gain, ceiling);
+  return Math.max(0, after - pawn.charges);
 }
 
 export function getRegularMoveTargets(
@@ -318,10 +367,33 @@ export function getRegularMoveTargets(
   config: GameConfig,
 ): Coord[] {
   const pawn = findPawn(state, pawnId);
-  if (!pawn || !canPawnPayStep(pawn, config)) return [];
-  return getNeighbourCells(pawn, config.boardSize).filter((cell) =>
-    isFreeBoardCell(state, cell, config.boardSize),
-  );
+  if (!pawn) return [];
+  // Pawns move like chess queens: any distance along a row, column or
+  // diagonal, for one manoeuvre and no charges. Pawns are obstacles, so the
+  // first pawn in a direction blocks that cell and everything beyond it.
+  const directions: readonly Coord[] = [
+    { row: -1, col: -1 },
+    { row: -1, col: 0 },
+    { row: -1, col: 1 },
+    { row: 0, col: -1 },
+    { row: 0, col: 1 },
+    { row: 1, col: -1 },
+    { row: 1, col: 0 },
+    { row: 1, col: 1 },
+  ];
+  const cells: Coord[] = [];
+  const size = config.boardSize;
+  for (const direction of directions) {
+    let row = pawn.row + direction.row;
+    let col = pawn.col + direction.col;
+    while (isInsideBoard({ row, col }, size)) {
+      if (getPawnAt(state, row, col)) break;
+      cells.push({ row, col });
+      row += direction.row;
+      col += direction.col;
+    }
+  }
+  return cells;
 }
 
 export function getPlacementCells(
@@ -428,17 +500,8 @@ export function getActivationTargets(
     };
   }
 
-  const axis = getEffectAxis(
-    token,
-    config,
-    token.type === "movement" ? config.rules.movementTokenAxis : config.rules.splitTokenAxis,
-  );
+  const axis = getEffectAxis(token, config, config.rules.splitTokenAxis);
   if (axis === null) return null;
-
-  if (token.type === "movement") {
-    const cells = getMovementCells(state, pawn, axis, config.boardSize);
-    return { effect: "movement", tokenId: token.id, axis, cells, targetPawnIds: [] };
-  }
 
   const cells =
     pawn.charges >= config.rules.splitMinCharges
@@ -490,12 +553,12 @@ export function hasAnyLegalAction(
     for (const token of getAlignedTokensForPawn(state, pawn.id, config)) {
       const preview = getActivationTargets(state, pawn.id, token.id, config);
       if (!preview) continue;
-      if (preview.effect === "charge") return true;
+      if (preview.effect === "charge") {
+        if (getChargeGain(pawn, config) > 0) return true;
+        continue;
+      }
       if (preview.effect === "attack" && preview.targetPawnIds.length > 0) return true;
-      if (
-        (preview.effect === "movement" || preview.effect === "split") &&
-        preview.cells.length > 0
-      ) {
+      if (preview.effect === "split" && preview.cells.length > 0) {
         return true;
       }
     }
@@ -518,6 +581,9 @@ export function createInitialState(config: GameConfig): GameState {
     changedPawnIds: [],
     nextPawnNumber: 1,
     nextTokenNumber: 1,
+    scores: { top: 0, bottom: 0 },
+    round: 1,
+    zoneBonuses: new Array<number>(getZoneCount(config)).fill(0),
   };
 
   let pawnCounter = 0;
@@ -533,7 +599,7 @@ export function createInitialState(config: GameConfig): GameState {
         owner: player,
         row: spec.row,
         col: spec.col,
-        charges: spec.charges,
+        charges: Math.min(spec.charges, config.rules.maxPawnCharges),
       });
     }
 
@@ -554,6 +620,28 @@ export function createInitialState(config: GameConfig): GameState {
   state.nextPawnNumber = pawnCounter + 1;
   state.nextTokenNumber = tokenCounter + 1;
   return state;
+}
+
+/**
+ * Fast deep copy of a game state. Every field is a primitive or an array of
+ * flat piece objects, so a field-by-field copy is much quicker than
+ * structuredClone and is what applyAction uses on every move (including in
+ * the computer's search).
+ */
+export function cloneGameState(state: GameState): GameState {
+  return {
+    pawns: state.pawns.map((pawn) => ({ ...pawn })),
+    tokens: state.tokens.map((token) => ({ ...token })),
+    currentPlayer: state.currentPlayer,
+    manoeuvresLeft: state.manoeuvresLeft,
+    winner: state.winner,
+    changedPawnIds: state.changedPawnIds.slice(),
+    nextPawnNumber: state.nextPawnNumber,
+    nextTokenNumber: state.nextTokenNumber,
+    scores: { top: state.scores.top, bottom: state.scores.bottom },
+    round: state.round,
+    zoneBonuses: state.zoneBonuses.slice(),
+  };
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -581,17 +669,14 @@ function validateAction(
       if (!pawn) return fail("Pawn not found.");
       if (pawn.owner !== current) return fail("That pawn belongs to the other player.");
       if (!isInsideBoard(action.to, size)) return fail("Choose a board cell.");
-      if (!isAdjacent(pawn, action.to)) {
-        return fail("A pawn can only move to an adjacent cell, diagonals included.");
-      }
       if (getPawnAt(state, action.to.row, action.to.col)) return fail("That cell is occupied.");
-      if (!canPawnPayStep(pawn, config)) {
-        const cost = config.rules.pawnMoveChargeCost;
-        return fail(
-          config.rules.allowLastChargeMove
-            ? `This pawn needs at least ${cost} charge(s) to move.`
-            : `This pawn needs more than ${cost} charge(s) to make a regular move.`,
-        );
+      if (!getRegularMoveTargets(state, pawn.id, config).some((cell) => isSameCoord(cell, action.to))) {
+        const rowDistance = Math.abs(pawn.row - action.to.row);
+        const colDistance = Math.abs(pawn.col - action.to.col);
+        if (rowDistance !== 0 && colDistance !== 0 && rowDistance !== colDistance) {
+          return fail("A pawn can only move along a row, column or diagonal.");
+        }
+        return fail("Another pawn blocks that path.");
       }
       return { ok: true };
     }
@@ -615,13 +700,11 @@ function validateAction(
       const preview = getActivationTargets(state, pawn.id, token.id, config);
       if (!preview) return fail("That token cannot be activated by this pawn.");
 
-      if (preview.effect === "charge") return { ok: true };
-
-      if (preview.effect === "movement") {
-        if (preview.cells.length === 0) return fail("There is no free cell for this movement.");
-        const to = action.to;
-        if (!to || !preview.cells.some((cell) => isSameCoord(cell, to))) {
-          return fail("Choose a free cell on the movement line.");
+      if (preview.effect === "charge") {
+        if (getChargeGain(pawn, config) <= 0) {
+          return fail(
+            `This pawn already has the maximum ${config.rules.maxPawnCharges} charges.`,
+          );
         }
         return { ok: true };
       }
@@ -744,6 +827,15 @@ function computeWinner(state: GameState): Winner | null {
   return null;
 }
 
+/** Raise a zone's persistent kill bonus by one, clamped to the configured cap. */
+function addKillBonus(state: GameState, pawn: Pawn, config: GameConfig): void {
+  const zoneIndex = getZoneIndexAt(pawn.row, pawn.col, config);
+  if (zoneIndex < 0) return;
+  const cap = Math.max(0, config.zones.killBonusCap);
+  const current = state.zoneBonuses[zoneIndex] ?? 0;
+  if (current < cap) state.zoneBonuses[zoneIndex] = current + 1;
+}
+
 function resolveCombat(
   state: GameState,
   attacker: Pawn,
@@ -794,11 +886,17 @@ function resolveCombat(
   };
 
   if (attackerHurt) {
-    if (attackerDestroyed) removePawn(state, attacker.id);
+    if (attackerDestroyed) {
+      addKillBonus(state, attacker, config);
+      removePawn(state, attacker.id);
+    }
     else markChanged(state, attacker.id);
   }
   if (defenderHurt) {
-    if (defenderDestroyed) removePawn(state, defender.id);
+    if (defenderDestroyed) {
+      addKillBonus(state, defender, config);
+      removePawn(state, defender.id);
+    }
     else markChanged(state, defender.id);
   }
 
@@ -816,12 +914,8 @@ function executeAction(
     case "pawnMove": {
       const pawn = findPawn(next, action.pawnId);
       if (!pawn) throw new Error("Validated pawn is missing.");
-      const before = pawn.charges;
       pawn.row = action.to.row;
       pawn.col = action.to.col;
-      pawn.charges -= config.rules.pawnMoveChargeCost;
-      if (pawn.charges <= 0) removePawn(next, pawn.id);
-      else if (pawn.charges !== before) markChanged(next, pawn.id);
       break;
     }
 
@@ -831,18 +925,11 @@ function executeAction(
       if (!pawn || !token) throw new Error("Validated pieces are missing.");
 
       if (token.type === "charge") {
-        const before = pawn.charges;
-        pawn.charges += config.rules.chargeTokenGain;
-        if (pawn.charges !== before) markChanged(next, pawn.id);
-        token.consumed = true;
-        break;
-      }
-
-      if (token.type === "movement") {
-        const to = action.to;
-        if (!to) throw new Error("Movement target missing.");
-        pawn.row = to.row;
-        pawn.col = to.col;
+        const gain = getChargeGain(pawn, config);
+        if (gain > 0) {
+          pawn.charges += gain;
+          markChanged(next, pawn.id);
+        }
         token.consumed = true;
         break;
       }
@@ -920,6 +1007,48 @@ function executeAction(
   return { combat };
 }
 
+/**
+ * Award every zone to the player with strictly more charges in it. Tied and
+ * empty zones award nothing. Returns one award per zone in row-major order.
+ */
+function scoreBoardZones(state: GameState, config: GameConfig): ZoneAward[] {
+  const grid = getZoneGridSize(config);
+  const awards: ZoneAward[] = [];
+  for (let zoneRow = 0; zoneRow < grid; zoneRow += 1) {
+    for (let zoneCol = 0; zoneCol < grid; zoneCol += 1) {
+      const zoneIndex = zoneRow * grid + zoneCol;
+      const totals = getZoneChargeTotals(state, zoneIndex, config);
+      const winner: PlayerId | null =
+        totals.top === totals.bottom ? null : totals.top > totals.bottom ? "top" : "bottom";
+      const points = getZoneValue(state, zoneIndex, config);
+      if (winner !== null && points > 0) state.scores[winner] += points;
+      awards.push({
+        zoneIndex,
+        zoneRow,
+        zoneCol,
+        winner,
+        points,
+        topCharges: totals.top,
+        bottomCharges: totals.bottom,
+      });
+    }
+  }
+  return awards;
+}
+
+/** Win check after end-of-round scoring: threshold leaders win, ties draw. */
+function computeScoreWinner(state: GameState, config: GameConfig): Winner | null {
+  const threshold = config.zones.winScore;
+  const topReached = state.scores.top >= threshold;
+  const bottomReached = state.scores.bottom >= threshold;
+  if (!topReached && !bottomReached) return null;
+  if (topReached && bottomReached) {
+    if (state.scores.top === state.scores.bottom) return "draw";
+    return state.scores.top > state.scores.bottom ? "top" : "bottom";
+  }
+  return topReached ? "top" : "bottom";
+}
+
 function endTurn(
   state: GameState,
   config: GameConfig,
@@ -928,6 +1057,32 @@ function endTurn(
 ): void {
   const finishedPlayer = state.currentPlayer;
   events.push({ type: "turnEnded", player: finishedPlayer, reason });
+
+  // A round is one turn for each player; the starting player opens every
+  // round, so scoring happens when the other player finishes their turn.
+  if (finishedPlayer !== config.startingPlayer) {
+    const scoresBefore = { top: state.scores.top, bottom: state.scores.bottom };
+    const awards = scoreBoardZones(state, config);
+    events.push({
+      type: "roundScored",
+      round: state.round,
+      awards,
+      scoresBefore,
+      scoresAfter: { top: state.scores.top, bottom: state.scores.bottom },
+    });
+    state.round += 1;
+
+    const scoreWinner = computeScoreWinner(state, config);
+    if (scoreWinner !== null) {
+      state.winner = scoreWinner;
+      events.push(
+        scoreWinner === "draw"
+          ? { type: "draw" }
+          : { type: "gameOver", winner: scoreWinner },
+      );
+      return;
+    }
+  }
 
   const nextPlayer = otherPlayer(finishedPlayer);
   if (!hasAnyLegalAction(state, nextPlayer, config)) {
@@ -949,7 +1104,7 @@ export function applyAction(
   const validation = validateAction(state, action, config);
   if (!validation.ok) return validation;
 
-  const next = structuredClone(state);
+  const next = cloneGameState(state);
   next.changedPawnIds = [];
 
   const { combat } = executeAction(next, action, config);

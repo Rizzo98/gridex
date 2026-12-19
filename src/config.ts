@@ -206,32 +206,32 @@ export const AI_CONFIG: {
   moveDelayMs: 550,
   temperature: 0,
   weights: {
-	  "charge": 105.84714318118893,
+	  "charge": 127.2888777747878,
 	  "pawn": 367.21781352940616,
 	  "advancement": 12.385061662722013,
-	  "centerColumn": 3.8983635799610155,
-	  "score": 500,
-	  "zoneControl": 120,
+	  "centerColumn": 3.296382961933229,
+	  "score": 493.8598210204262,
+	  "zoneControl": 186.87487808946534,
 	  "zoneCharge": 25,
-	  "empowerPower": 32.36123749343047,
+	  "empowerPower": 29.265046464986497,
 	  "tokenInHand": {
-	    "charge": 9.093460765687196,
-	    "attack": 85.49410437898582,
+	    "charge": 9.51713797248536,
+	    "attack": 119.07880006796232,
 	    "split": 46.99622243370254,
 	    "empower": 24.743805490509654
 	  },
 	  "tokenActive": {
 	    "charge": 88.43386904582574,
-	    "attack": 42.461999841702855,
+	    "attack": 35.31939852273535,
 	    "split": 120.31600380327085,
-	    "empower": 11.241526156265868
+	    "empower": 9.418040809444182
 	  },
 	  "tokenConsumed": {
-	    "charge": 12.059881772150682,
-	    "attack": 5.197287989292909,
-	    "split": 25.117036287822014,
-	    "empower": 3.239087794613595
+	    "charge": 37.01369370588679,
+	    "attack": 1.4156792328113124,
+	    "split": 17.913897462978365,
+	    "empower": 2.53846083272104
 	  },
-	  "tokenAligned": 1.3031334542247635
+	  "tokenAligned": 1.009102862964903
 	},
 };

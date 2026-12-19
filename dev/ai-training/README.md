@@ -83,6 +83,55 @@ The maximum possible fitness in one generation is `(population − 1) × replica
 
 Mutation and crossover are performed on the multiplier genome and clamped to the `0.01×`–`4×` range.
 
+## Hall of Fame
+
+The trainer keeps a Hall of Fame for the whole run and updates it after every
+generation. It has two independently sized sections:
+
+- **Performance Archive** (default 10 slots) keeps the historically strongest
+  individuals by a fixed benchmark score, regardless of their generation.
+- **Diversity Archive** (default 20 slots) keeps parameter configurations that
+  are spread apart in cosine space, regardless of benchmark strength.
+
+An individual is stored at most once across both sections. The Performance
+Archive is checked first; a candidate that is not kept there may enter the
+Diversity Archive. Parameter vectors equal to an archived one are treated as
+duplicates and never stored twice.
+
+**Fixed benchmark score.** Tournament fitness is relative to the current
+generation, so it cannot compare individuals across generations. After each
+tournament every distinct genome plays two extra games — one as Bottom and one
+as Top — against the fixed benchmark opponent (`AI_CONFIG.weights`). The game
+seeds depend only on the run seed and the candidate's colour, never on the
+generation. The score is wins minus losses over those games (`+1`/`−1`/`0`),
+matching the tournament's point convention. Benchmark games use the same
+`playMatch` code and worker pool, but they do not count in tournament games,
+standings, history or fitness, and they do not change selection, crossover or
+mutation.
+
+**Performance Archive insertion.** An empty slot accepts the candidate. When
+full, the candidate replaces the archived individual with the lowest benchmark
+score only if its own score is strictly higher; otherwise it is rejected.
+
+**Diversity Archive insertion.** Each candidate's cosine similarity to every
+archived diversity individual is computed (`cosine_similarity(A, B)`, using the
+parameter vector `genome`). If the nearest neighbour's similarity is at least
+the threshold (default `0.98`, i.e. cosine distance at most `0.02`), the
+candidate is redundant: it replaces that neighbour only when its benchmark
+score is strictly higher and is otherwise discarded. A sufficiently different
+candidate takes a free slot. When the archive is full, each archived
+individual's nearest-neighbour distance inside the archive is computed and the
+individual with the smallest such distance (the most redundant, ties broken by
+lower benchmark score) makes room for the candidate. Zero vectors are handled
+without division by zero: two zero vectors have similarity 1, while a zero
+vector against a non-zero vector has similarity 0.
+
+The archive logs each insertion, replacement, redundancy rejection, removal and
+current occupancy with individual ids, generations, benchmark scores and the
+candidate's nearest-neighbour cosine similarity/distance. Occupancy and entries
+are exposed in the snapshot (`hallOfFame`) and saved to
+`dev/ai-training/runs/<run-id>/hall-of-fame.json` after each generation.
+
 ## Dashboard
 
 The dashboard is read-only and updates from the running trainer over Server-Sent Events (no polling):
@@ -120,6 +169,10 @@ Usage: ./dev/ai-training/run.sh [options]
   --mutation-sigma <x>     Log-space mutation step size (default: 0.25)
   --crossover-rate <0..1>  Uniform crossover probability (default: 0.8)
   --elite <n>              Genomes copied unchanged (default: 2, capped at population − 1)
+  --performance-archive-size <n>  Performance Archive slots (default: 10)
+  --diversity-archive-size <n>    Diversity Archive slots (default: 20)
+  --similarity-threshold <x>      Cosine similarity redundancy threshold (default: 0.98)
+  --benchmark-score-key <key>     Field holding the fixed benchmark score (default: benchmarkScore)
   --adjudicate <mode>      material | draw for games that reach the cap (default: material)
   --seed <text>            Reproducible random seed (default: random)
   --help, -h               Show this help
@@ -133,6 +186,7 @@ Each run writes to `dev/ai-training/runs/<run-id>/` (ignored by git):
 
 - `config.json` — the full run settings, derived tournament sizes, gene metadata and baseline weights.
 - `history.json` — one record per completed generation with fitness summaries and outcome counts.
+- `hall-of-fame.json` — the current Performance and Diversity Archive entries, occupancy and config.
 - `best.json` — the all-time best genome, its full-precision weights, stats and config. It is updated after every generation.
 
 The dashboard shows the run folder path; the same data is available at `GET /api/state`.
@@ -150,6 +204,8 @@ Copy the `weights` object from `best.json` into `AI_CONFIG.weights` in `src/conf
 | `training.ts` | Training loop, round-robin scheduling, elitism/crossover/mutation, snapshots and result persistence. |
 | `pool.ts`, `worker.ts` | Fixed-size worker-thread pool and the per-match worker entry point. |
 | `ga.ts` | Genome fields, decoding, PRNG helpers, mutation/crossover, pairings, fitness stats and material adjudication. |
+| `hall-of-fame.ts` | Performance and Diversity Archive management, cosine similarity/distance and HOF logging. |
+| `benchmark.ts` | Fixed benchmark scoring of candidate weights against the shipped benchmark opponent. |
 | `match.ts` | One capped AI-versus-AI match using the real engine and search. |
 | `dashboard.html`, `dashboard.css`, `dashboard.js` | Zero-dependency live dashboard. |
 
@@ -161,4 +217,4 @@ Every game is seeded from the run seed, generation, pairing and replica, so chan
 
 Randomness is seeded: game sampling derives a seed from the run seed, generation, pairing and replica; evolution uses a separate derived seed per generation. The same settings and seed reproduce the same tournament and offspring on the same Node version.
 
-`npm test` covers the new logic with `tests/ai-training.test.ts`: genome round-trips, mutation/crossover bounds, pairing and color balance, fitness accounting, material adjudication, capped-match behavior, worker-pool parity with in-process matches and a complete mini training run on two workers. `npm run typecheck` includes `dev/**/*.ts`.
+`npm test` covers the trainer logic with `tests/ai-training.test.ts` (genome round-trips, mutation/crossover bounds, pairing and color balance, fitness accounting, material adjudication, capped-match behavior, worker-pool parity with in-process matches and a complete mini training run on two workers) and `tests/hall-of-fame.test.ts` (archive insertion, performance replacement/rejection, diversity redundancy/replacement, full-archive redundancy removal, identical and zero vectors, capacity one, cross-archive duplicate prevention, fixed benchmark scoring and Hall of Fame persistence across generations). `npm run typecheck` includes `dev/**/*.ts`.

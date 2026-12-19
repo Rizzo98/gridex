@@ -567,6 +567,10 @@
       configItem("Mutation sigma", String(config.mutationSigma)),
       configItem("Crossover rate", String(config.crossoverRate)),
       configItem("Elites", String(config.eliteCount)),
+      configItem(
+        "Hall of Fame",
+        `${config.performanceArchiveSize} performance · ${config.diversityArchiveSize} diversity · similarity ≥ ${config.similarityThreshold}`,
+      ),
       configItem("Cap adjudication", config.adjudicate === "material" ? "Material (pawns → charges)" : "Draw"),
       configItem("Maximum fitness", `+${config.maxFitness}`),
       configItem("Genome", `${config.geneCount} weights · ${config.geneMin}× to ${config.geneMax}× default`),

@@ -3,6 +3,10 @@ import { join } from "node:path";
 import { AI_CONFIG } from "../../src/config.ts";
 import type { EvalWeights } from "../../src/ai.ts";
 import type { PlayerId } from "../../src/types.ts";
+import { evaluateBenchmark } from "./benchmark.ts";
+import type { BenchmarkConfig, BenchmarkEvaluation } from "./benchmark.ts";
+import { HallOfFame } from "./hall-of-fame.ts";
+import type { HallOfFameSnapshot } from "./hall-of-fame.ts";
 import {
   GENE_COUNT,
   GENE_FIELDS,
@@ -32,6 +36,19 @@ import { MatchWorkerPool } from "./pool.ts";
 export const HISTORY_LIMIT = 300;
 export const RECENT_GAME_LIMIT = 60;
 export const EVOLUTION_TOURNAMENT_SIZE = 3;
+const BENCHMARK_SCORE_FIELD = "benchmarkScore";
+const INDIVIDUAL_FIELDS = new Set([
+  "id",
+  "label",
+  "generation",
+  "index",
+  "origin",
+  "parents",
+  "genome",
+  "weights",
+  "stats",
+  BENCHMARK_SCORE_FIELD,
+]);
 
 export type RunStatus = "running" | "complete" | "error";
 export type RunPhase = "starting" | "playing" | "evolving" | "complete" | "error";
@@ -58,6 +75,14 @@ export interface TrainingConfig {
   eliteCount: number;
   adjudicate: AdjudicationMode;
   seed: string;
+  /** Performance Archive capacity; defaults to 10 (see hall-of-fame.ts). */
+  performanceArchiveSize?: number;
+  /** Diversity Archive capacity; defaults to 20 (see hall-of-fame.ts). */
+  diversityArchiveSize?: number;
+  /** Cosine similarity threshold; defaults to 0.98 (see hall-of-fame.ts). */
+  similarityThreshold?: number;
+  /** Field on each individual holding its fixed benchmark score; defaults to benchmarkScore. */
+  benchmarkScoreKey?: string;
 }
 
 export interface TrainingDerived {
@@ -69,7 +94,7 @@ export interface TrainingDerived {
   geneMax: number;
 }
 
-export interface TrainingConfigView extends TrainingConfig, TrainingDerived {
+export interface TrainingConfigView extends Required<TrainingConfig>, TrainingDerived {
   fields: readonly GeneField[];
   baselineWeights: EvalWeights;
 }
@@ -95,6 +120,8 @@ export interface Individual {
   genome: number[];
   weights: EvalWeights;
   stats: FitnessStats;
+  /** Fixed benchmark score, independent of the current generation's opponents. */
+  benchmarkScore: number;
 }
 
 export interface TrainingRunOptions {
@@ -184,6 +211,7 @@ export interface RunSnapshot {
   totals: RunTotals;
   recentGames: GameRecord[];
   tournament: TournamentSnapshot;
+  hallOfFame: HallOfFameSnapshot<Individual>;
 }
 
 function emptyTotals(): RunTotals {
@@ -234,6 +262,7 @@ export class TrainingRun {
   readonly runId: string;
   readonly runDir: string;
   readonly startedAt: number;
+  readonly hallOfFame: HallOfFame<Individual>;
 
   status: RunStatus = "running";
   phase: RunPhase = "starting";
@@ -261,6 +290,7 @@ export class TrainingRun {
   private generationDraws = 0;
   private generationAdjudicated = 0;
   private generationEliminations = 0;
+  private readonly benchmarkCache = new Map<string, Promise<BenchmarkEvaluation>>();
 
   constructor(options: TrainingRunOptions) {
     this.config = { ...options.config };
@@ -272,6 +302,19 @@ export class TrainingRun {
     this.startedAt = Date.now();
     this.onUpdate = options.onUpdate;
     this.onLog = options.onLog;
+    const benchmarkScoreKey = this.config.benchmarkScoreKey ?? BENCHMARK_SCORE_FIELD;
+    if (benchmarkScoreKey !== BENCHMARK_SCORE_FIELD && INDIVIDUAL_FIELDS.has(benchmarkScoreKey)) {
+      throw new Error(
+        `benchmarkScoreKey "${benchmarkScoreKey}" would overwrite an existing Individual field.`,
+      );
+    }
+    this.hallOfFame = new HallOfFame<Individual>({
+      performanceArchiveSize: this.config.performanceArchiveSize,
+      diversityArchiveSize: this.config.diversityArchiveSize,
+      similarityThreshold: this.config.similarityThreshold,
+      benchmarkScoreKey: this.config.benchmarkScoreKey,
+      onLog: (line) => this.onLog?.(line),
+    });
     this.population = this.createInitialPopulation();
     this.generation = 1;
     this.prepareGeneration();
@@ -322,6 +365,7 @@ export class TrainingRun {
       genome,
       weights: decodeGenome(genome),
       stats: emptyStats(),
+      benchmarkScore: 0,
     };
   }
 
@@ -475,11 +519,12 @@ export class TrainingRun {
   }
 
   private async saveConfig(): Promise<void> {
+    const config = this.resolvedConfig();
     const data = {
       runId: this.runId,
       startedAt: new Date(this.startedAt).toISOString(),
-      config: this.config,
-      derived: trainingDerived(this.config),
+      config,
+      derived: trainingDerived(config),
       fields: GENE_FIELDS,
       baselineWeights: AI_CONFIG.weights,
     };
@@ -488,14 +533,25 @@ export class TrainingRun {
 
   private async saveResults(): Promise<void> {
     const updatedAt = new Date().toISOString();
+    const config = this.resolvedConfig();
     const historyData = {
       runId: this.runId,
       updatedAt,
       generationsCompleted: this.generationsCompleted,
       history: this.history,
     };
+    const hallOfFameData = {
+      runId: this.runId,
+      updatedAt,
+      ...this.hallOfFame.snapshot(),
+    };
     const writes = [
       writeFile(join(this.runDir, "history.json"), `${JSON.stringify(historyData, null, 2)}\n`, "utf8"),
+      writeFile(
+        join(this.runDir, "hall-of-fame.json"),
+        `${JSON.stringify(hallOfFameData, null, 2)}\n`,
+        "utf8",
+      ),
     ];
 
     if (this.bestEver) {
@@ -508,11 +564,12 @@ export class TrainingRun {
         label: best.label,
         origin: best.origin,
         fitness: best.stats.fitness,
-        maxFitness: trainingDerived(this.config).maxFitness,
+        benchmarkScore: best.benchmarkScore,
+        maxFitness: trainingDerived(config).maxFitness,
         stats: best.stats,
         genome: best.genome,
         weights: best.weights,
-        config: this.config,
+        config,
       };
       writes.push(
         writeFile(join(this.runDir, "best.json"), `${JSON.stringify(bestData, null, 2)}\n`, "utf8"),
@@ -522,7 +579,69 @@ export class TrainingRun {
     await Promise.all(writes);
   }
 
+  private resolvedConfig(): Required<TrainingConfig> {
+    const hallOfFame = this.hallOfFame.config;
+    return {
+      ...this.config,
+      performanceArchiveSize: hallOfFame.performanceArchiveSize,
+      diversityArchiveSize: hallOfFame.diversityArchiveSize,
+      similarityThreshold: hallOfFame.similarityThreshold,
+      benchmarkScoreKey: hallOfFame.benchmarkScoreKey,
+    };
+  }
+
+  private benchmarkConfig(): BenchmarkConfig {
+    return {
+      seed: this.config.seed,
+      depth: this.config.depth,
+      temperature: this.config.temperature,
+      maxMoves: this.config.maxMoves,
+      adjudicate: this.config.adjudicate,
+    };
+  }
+
+  private evaluateBenchmarkCached(individual: Individual): Promise<BenchmarkEvaluation> {
+    const cacheKey = individual.genome.join(",");
+    const cached = this.benchmarkCache.get(cacheKey);
+    if (cached) return cached;
+    const pool = (this.pool ??= new MatchWorkerPool(this.config.workers));
+    const pending = evaluateBenchmark(individual.weights, this.benchmarkConfig(), (request) =>
+      pool.run(request),
+    ).catch((caught: unknown) => {
+      this.benchmarkCache.delete(cacheKey);
+      throw caught;
+    });
+    this.benchmarkCache.set(cacheKey, pending);
+    return pending;
+  }
+
+  private storeBenchmarkScore(individual: Individual, score: number): void {
+    individual.benchmarkScore = score;
+    const key = this.hallOfFame.config.benchmarkScoreKey;
+    if (key === BENCHMARK_SCORE_FIELD) return;
+    const target = individual as unknown as Record<string, unknown>;
+    if (target[key] === undefined || typeof target[key] === "number") {
+      target[key] = score;
+    }
+  }
+
+  private async updateHallOfFame(individuals: readonly Individual[]): Promise<void> {
+    const evaluations = await Promise.all(
+      individuals.map((individual) => this.evaluateBenchmarkCached(individual)),
+    );
+    for (let index = 0; index < individuals.length; index += 1) {
+      const individual = individuals[index];
+      const evaluation = evaluations[index];
+      if (!individual || !evaluation) continue;
+      this.storeBenchmarkScore(individual, evaluation.score);
+    }
+    for (const individual of individuals) {
+      this.hallOfFame.addCandidate(individual);
+    }
+  }
+
   private async completeGeneration(): Promise<boolean> {
+    await this.updateHallOfFame(this.population);
     const ranked = this.rankPopulation();
     const generationBest = ranked[0];
     if (!generationBest) throw new Error("Generation finished without any individuals.");
@@ -643,7 +762,7 @@ export class TrainingRun {
       error: this.error,
       runDir: this.runDir,
       config: {
-        ...this.config,
+        ...this.resolvedConfig(),
         ...derived,
         fields: GENE_FIELDS,
         baselineWeights: AI_CONFIG.weights,
@@ -655,6 +774,7 @@ export class TrainingRun {
       bestEver: this.bestEver ? cloneIndividual(this.bestEver) : null,
       totals: { ...this.totals },
       recentGames: [...this.recentGames],
+      hallOfFame: this.hallOfFame.snapshot(),
       tournament: {
         generation: this.generation,
         startedAt: this.generationStartedAt,

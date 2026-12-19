@@ -6,6 +6,7 @@ import type { IncomingMessage, Server, ServerResponse } from "node:http";
 import { availableParallelism } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { DEFAULT_HALL_OF_FAME_CONFIG } from "./hall-of-fame.ts";
 import type { AdjudicationMode } from "./match.ts";
 import { TrainingRun, trainingDerived } from "./training.ts";
 import type { RunSnapshot, TrainingConfig } from "./training.ts";
@@ -50,6 +51,10 @@ interface CliState {
   adjudicate: AdjudicationMode;
   seed: string | null;
   eliteGiven: boolean;
+  performanceArchiveSize: number;
+  diversityArchiveSize: number;
+  similarityThreshold: number;
+  benchmarkScoreKey: string;
 }
 
 const USAGE = [
@@ -77,6 +82,10 @@ const USAGE = [
   "  --mutation-sigma <x>     Log-space mutation step size (default: 0.25)",
   "  --crossover-rate <0..1>  Uniform crossover probability (default: 0.8)",
   "  --elite <n>              Genomes copied unchanged (default: 2, capped at population - 1)",
+  "  --performance-archive-size <n>  Performance Archive slots (default: 10)",
+  "  --diversity-archive-size <n>    Diversity Archive slots (default: 20)",
+  "  --similarity-threshold <x>      Cosine similarity redundancy threshold (default: 0.98)",
+  "  --benchmark-score-key <key>     Individual field holding the fixed benchmark score",
   "  --adjudicate <mode>      material | draw for games that reach the cap (default: material)",
   "  --seed <text>            Reproducible random seed (default: random)",
   "  --help, -h               Show this help",
@@ -119,6 +128,10 @@ function parseCli(argv: string[]): CliOptions | null {
     adjudicate: "material",
     seed: null,
     eliteGiven: false,
+    performanceArchiveSize: DEFAULT_HALL_OF_FAME_CONFIG.performanceArchiveSize,
+    diversityArchiveSize: DEFAULT_HALL_OF_FAME_CONFIG.diversityArchiveSize,
+    similarityThreshold: DEFAULT_HALL_OF_FAME_CONFIG.similarityThreshold,
+    benchmarkScoreKey: DEFAULT_HALL_OF_FAME_CONFIG.benchmarkScoreKey,
   };
 
   for (let index = 0; index < argv.length; index += 1) {
@@ -194,6 +207,18 @@ function parseCli(argv: string[]): CliOptions | null {
         state.eliteCount = parseInteger(flag, valueFor(flag));
         state.eliteGiven = true;
         break;
+      case "--performance-archive-size":
+        state.performanceArchiveSize = parseInteger(flag, valueFor(flag));
+        break;
+      case "--diversity-archive-size":
+        state.diversityArchiveSize = parseInteger(flag, valueFor(flag));
+        break;
+      case "--similarity-threshold":
+        state.similarityThreshold = parseNumber(flag, valueFor(flag));
+        break;
+      case "--benchmark-score-key":
+        state.benchmarkScoreKey = valueFor(flag);
+        break;
       case "--adjudicate": {
         const mode = valueFor(flag);
         if (mode !== "material" && mode !== "draw") {
@@ -232,6 +257,18 @@ function parseCli(argv: string[]): CliOptions | null {
   if (state.eliteCount < 0 || state.eliteCount >= state.populationSize) {
     throw new Error("--elite must be at least 0 and less than --population.");
   }
+  if (state.performanceArchiveSize < 0) {
+    throw new Error("--performance-archive-size must be 0 or more.");
+  }
+  if (state.diversityArchiveSize < 0) {
+    throw new Error("--diversity-archive-size must be 0 or more.");
+  }
+  if (state.similarityThreshold < -1 || state.similarityThreshold > 1) {
+    throw new Error("--similarity-threshold must be between -1 and 1.");
+  }
+  if (state.benchmarkScoreKey.trim() === "") {
+    throw new Error("--benchmark-score-key must not be empty.");
+  }
 
   const seed = state.seed ?? randomBytes(4).toString("hex");
   if (seed === "") throw new Error("--seed must not be empty.");
@@ -254,6 +291,10 @@ function parseCli(argv: string[]): CliOptions | null {
       eliteCount: state.eliteCount,
       adjudicate: state.adjudicate,
       seed,
+      performanceArchiveSize: state.performanceArchiveSize,
+      diversityArchiveSize: state.diversityArchiveSize,
+      similarityThreshold: state.similarityThreshold,
+      benchmarkScoreKey: state.benchmarkScoreKey,
     },
   };
 }
@@ -517,6 +558,9 @@ async function main(): Promise<void> {
   console.log(`  Parallelism ${config.workers} match worker thread${config.workers === 1 ? "" : "s"}`);
   console.log(
     `  Evolution  mutation ${config.mutationRate} rate / ${config.mutationSigma} sigma · crossover ${config.crossoverRate} · ${config.eliteCount} elites · seed ${config.seed}`,
+  );
+  console.log(
+    `  Hall of Fame  performance ${config.performanceArchiveSize} slots · diversity ${config.diversityArchiveSize} slots · similarity threshold ${config.similarityThreshold}`,
   );
   console.log("  Press Ctrl+C to stop. Results are saved after every generation.");
   console.log("");

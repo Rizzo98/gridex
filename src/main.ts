@@ -64,6 +64,7 @@ import type {
   Pawn,
   PlayerId,
   Winner,
+  ZoneAward,
 } from "./types.ts";
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -235,6 +236,8 @@ let scoringToken = 0;
 /** Zones whose value grew from the latest kill bonus (zoneIndex -> previous circle count). */
 let zoneBonusPops = new Map<number, number>();
 let zoneBonusPopTimer: number | undefined;
+/** Zone badge values held during the end-of-round animation; null shows live state. */
+let displayZoneValues: number[] | null = null;
 
 // ─────────────────────────────────────────────────────────────────────────────
 //  Small helpers
@@ -502,7 +505,10 @@ function makeZoneOverlay(zoneIndex: number): HTMLElement {
 
   const controller = getZoneController(game, zoneIndex, CONFIG);
   overlay.dataset.controller = controller ?? "none";
-  const value = Math.max(0, Math.round(getZoneValue(game, zoneIndex, CONFIG)));
+  const value = Math.max(
+    0,
+    Math.round(displayZoneValues?.[zoneIndex] ?? getZoneValue(game, zoneIndex, CONFIG)),
+  );
   const previousValue = zoneBonusPops.get(zoneIndex);
   if (previousValue !== undefined) overlay.classList.add("has-new-circles");
 
@@ -646,6 +652,18 @@ function idleHintText(): string {
 
 type RoundScoredEvent = Extract<GameEvent, { type: "roundScored" }>;
 
+interface ZonePowerChange {
+  zoneIndex: number;
+  /** Signed end-of-round value adjustment: +1 for an empty zone, -1 for a scored zone. */
+  delta: number;
+  /** Badge value shown before the adjustment. */
+  fromValue: number;
+  /** Badge value shown after the adjustment. */
+  toValue: number;
+  /** The matching scoring award, when this zone also paid out points. */
+  award: ZoneAward | null;
+}
+
 function syncScoreDisplayFromGame(): void {
   displayScores = { top: game.scores.top, bottom: game.scores.bottom };
   displayRound = game.round;
@@ -687,16 +705,21 @@ function clearScoringTimer(): void {
   }
 }
 
+function clearScoringMarks(): void {
+  board
+    .querySelectorAll(".zone-overlay.is-scoring")
+    .forEach((element) => element.classList.remove("is-scoring"));
+  board.querySelectorAll<HTMLElement>(".zone-circle").forEach((circle) => {
+    circle.classList.remove("is-lit", "is-changing", "is-gain", "is-loss");
+    delete circle.dataset.powerChange;
+  });
+}
+
 function stopScoringSequence(): void {
   scoringToken += 1;
   clearScoringTimer();
   setScoringLock(false);
-  board
-    .querySelectorAll(".zone-overlay.is-scoring")
-    .forEach((element) => element.classList.remove("is-scoring"));
-  board
-    .querySelectorAll(".zone-circle.is-lit")
-    .forEach((element) => element.classList.remove("is-lit"));
+  clearScoringMarks();
 }
 
 function clearZoneBonusPopTimer(): void {
@@ -713,6 +736,55 @@ function clearZoneBonusPopClasses(): void {
   board
     .querySelectorAll(".zone-overlay.has-new-circles")
     .forEach((element) => element.classList.remove("has-new-circles"));
+}
+
+function setZoneCircleValue(circle: HTMLElement, value: number): void {
+  const rounded = Math.max(0, Math.round(value));
+  circle.dataset.points = String(rounded);
+  circle.classList.toggle("has-wide-label", rounded >= 10);
+  const label = circle.querySelector<HTMLElement>(".zone-circle-label");
+  if (label) label.textContent = String(rounded);
+}
+
+/** Signed changes to each zone's end-of-round value adjustment between two states. */
+function roundZoneDeltas(before: GameState, after: GameState): number[] {
+  const count = getZoneCount(CONFIG);
+  return Array.from(
+    { length: count },
+    (_, zoneIndex) =>
+      (after.zoneValueOffsets[zoneIndex] ?? 0) - (before.zoneValueOffsets[zoneIndex] ?? 0),
+  );
+}
+
+/** True when the round changes at least one zone's power level (scored or empty zones). */
+function roundChangesZoneValues(before: GameState, after: GameState): boolean {
+  return roundZoneDeltas(before, after).some((delta) => delta !== 0);
+}
+
+/** Zones whose value changes this round, in board order, with before/after badge values. */
+function buildZonePowerChanges(
+  event: RoundScoredEvent,
+  before: GameState,
+  after: GameState,
+): ZonePowerChange[] {
+  const awards = new Map(event.awards.map((award) => [award.zoneIndex, award]));
+  const deltas = roundZoneDeltas(before, after);
+  const changes: ZonePowerChange[] = [];
+  for (let zoneIndex = 0; zoneIndex < deltas.length; zoneIndex += 1) {
+    const delta = deltas[zoneIndex] ?? 0;
+    if (delta === 0) continue;
+    const toValue = Math.max(0, Math.round(getZoneValue(after, zoneIndex, CONFIG)));
+    changes.push({
+      zoneIndex,
+      delta,
+      // Include any kill bonus earned by the action that ended the round; the
+      // round adjustment itself is applied on top of that value.
+      fromValue: Math.max(0, toValue - delta),
+      toValue,
+      award: awards.get(zoneIndex) ?? null,
+    });
+  }
+  return changes;
 }
 
 /** Mark circles that a kill bonus just added in this action so they pop in. */
@@ -743,39 +815,49 @@ function cancelScoringAnimation(): void {
   clearZoneBonusPopTimer();
   zoneBonusPops = new Map();
   clearZoneBonusPopClasses();
+  displayZoneValues = null;
   syncScoreDisplayFromGame();
 }
 
 /**
- * Run the end-of-round zone scoring animation: visit each scoring zone in
- * board order, light its circles one by one and increment the displayed score
- * once per lit circle, then hand control back through onDone.
+ * Run the end-of-round animation: visit every zone whose power level changes
+ * in board order. Scoring zones pulse once per point and tick the score up
+ * one by one; then (as with empty zones that gain a point) the badge grows,
+ * swaps to its new value and jiggles back down. Each zone finishes before the
+ * next begins, then control returns through onDone.
  */
-function startScoringAnimation(event: RoundScoredEvent, onDone: () => void): void {
+function startScoringAnimation(
+  event: RoundScoredEvent,
+  before: GameState,
+  after: GameState,
+  onDone: () => void,
+): void {
   stopScoringSequence();
   const token = ++scoringToken;
+  const changes = buildZonePowerChanges(event, before, after);
+  const finalScores = { top: after.scores.top, bottom: after.scores.bottom };
+  const finalRound = after.winner === null ? after.round : event.round;
+  displayZoneValues = Array.from({ length: getZoneCount(CONFIG) }, (_, zoneIndex) =>
+    Math.max(0, Math.round(getZoneValue(after, zoneIndex, CONFIG))),
+  );
+  for (const change of changes) displayZoneValues[change.zoneIndex] = change.fromValue;
   setScoringLock(true);
-  const awards = event.awards.filter((award) => award.winner !== null && award.points > 0);
 
   const finish = (): void => {
     if (token !== scoringToken) return;
     scoringTimer = undefined;
-    board
-      .querySelectorAll(".zone-overlay.is-scoring")
-      .forEach((element) => element.classList.remove("is-scoring"));
-    board
-      .querySelectorAll(".zone-circle.is-lit")
-      .forEach((element) => element.classList.remove("is-lit"));
+    clearScoringMarks();
     setScoringLock(false);
-    displayScores = { top: game.scores.top, bottom: game.scores.bottom };
-    displayRound = game.winner === null ? game.round : event.round;
+    displayScores = finalScores;
+    displayRound = finalRound;
+    displayZoneValues = null;
     render();
     onDone();
   };
 
   function scheduleZone(index: number): void {
     if (token !== scoringToken) return;
-    if (index >= awards.length) {
+    if (index >= changes.length) {
       scoringTimer = window.setTimeout(finish, CONFIG.ui.scoringFinishDelayMs);
       return;
     }
@@ -783,46 +865,85 @@ function startScoringAnimation(event: RoundScoredEvent, onDone: () => void): voi
     scoringTimer = window.setTimeout(() => beginZone(index), delay);
   }
 
+  function animatePowerChange(
+    change: ZonePowerChange,
+    overlay: HTMLElement | null,
+    circle: HTMLElement | null,
+    index: number,
+  ): void {
+    if (token !== scoringToken) return;
+    const duration = Math.max(0, CONFIG.ui.scoringValueChangeMs);
+    // Swap the number at the top of the growth: the badge grows with the old
+    // value, then shrinks and jiggles with the new one.
+    const swapDelay = Math.round(duration * 0.36);
+    if (circle) {
+      circle.classList.remove("is-lit", "is-changing", "is-gain", "is-loss");
+      void circle.offsetWidth;
+      circle.classList.add("is-changing", change.delta > 0 ? "is-gain" : "is-loss");
+      circle.dataset.powerChange = change.delta > 0 ? "gain" : "loss";
+    }
+
+    scoringTimer = window.setTimeout(() => {
+      if (token !== scoringToken) return;
+      displayZoneValues![change.zoneIndex] = change.toValue;
+      if (circle) setZoneCircleValue(circle, change.toValue);
+      scoringTimer = window.setTimeout(() => {
+        if (token !== scoringToken) return;
+        circle?.classList.remove("is-changing", "is-gain", "is-loss");
+        if (circle) delete circle.dataset.powerChange;
+        overlay?.classList.remove("is-scoring");
+        scheduleZone(index + 1);
+      }, Math.max(0, duration - swapDelay));
+    }, swapDelay);
+  }
+
   function beginZone(index: number): void {
     if (token !== scoringToken) return;
-    const award = awards[index];
-    if (!award) {
+    const change = changes[index];
+    if (!change) {
       scheduleZone(index + 1);
       return;
     }
     const overlay = board.querySelector<HTMLElement>(
-      `.zone-overlay[data-zone-index="${award.zoneIndex}"]`,
+      `.zone-overlay[data-zone-index="${change.zoneIndex}"]`,
     );
+    const circle = overlay?.querySelector<HTMLElement>(".zone-circle") ?? null;
+    // The power-change animation replaces any kill-bonus pop on this badge.
+    circle?.classList.remove("is-pop");
+    overlay?.classList.remove("has-new-circles");
     overlay?.classList.add("is-scoring");
+
+    const award = change.award;
+    if (!award || award.winner === null || award.points <= 0) {
+      animatePowerChange(change, overlay, circle, index);
+      return;
+    }
+
     const points = Math.max(0, Math.round(award.points));
     const zoneWinner = award.winner;
+    const zoneChange: ZonePowerChange = change;
     let lit = 0;
 
     function lightNext(): void {
       if (token !== scoringToken) return;
       if (lit >= points) {
+        // Let the final point pulse land before the badge's own value changes.
         scoringTimer = window.setTimeout(() => {
           if (token !== scoringToken) return;
-          overlay?.classList.remove("is-scoring");
-          overlay
-            ?.querySelectorAll(".zone-circle.is-lit")
-            .forEach((element) => element.classList.remove("is-lit"));
-          scheduleZone(index + 1);
+          circle?.classList.remove("is-lit");
+          animatePowerChange(zoneChange, overlay, circle, index);
         }, CONFIG.ui.scoringZoneHoldMs);
         return;
       }
-      const circle = overlay?.querySelector<HTMLElement>(".zone-circle");
       if (circle) {
         // Restart the pulse so every point visibly ticks the single badge.
         circle.classList.remove("is-lit");
         void circle.offsetWidth;
         circle.classList.add("is-lit");
       }
-      if (zoneWinner) {
-        displayScores[zoneWinner] += 1;
-        renderScoreboard();
-        bumpScoreChip(zoneWinner);
-      }
+      displayScores[zoneWinner] += 1;
+      renderScoreboard();
+      bumpScoreChip(zoneWinner);
       lit += 1;
       scoringTimer = window.setTimeout(lightNext, CONFIG.ui.scoringCircleDelayMs);
     }
@@ -2105,7 +2226,7 @@ function applyRemoteState(message: StateMessage): void {
     );
     const animateScoring =
       scoringEvent !== undefined &&
-      scoringEvent.awards.some((award) => award.winner !== null && award.points > 0);
+      roundChangesZoneValues(before, message.state);
     if (animateScoring && scoringEvent) {
       displayScores = { top: scoringEvent.scoresBefore.top, bottom: scoringEvent.scoresBefore.bottom };
       displayRound = scoringEvent.round;
@@ -2114,7 +2235,7 @@ function applyRemoteState(message: StateMessage): void {
     }
     updateZoneBonusPops(before, game);
     if (animateScoring && scoringEvent) {
-      startScoringAnimation(scoringEvent, () => {
+      startScoringAnimation(scoringEvent, before, message.state, () => {
         handleResult(
           { state: game, events: effect.events, combat: effect.combat },
           { skipCombatToast: true },
@@ -2475,7 +2596,7 @@ function performAction(
   );
   const animateScoring =
     scoringEvent !== undefined &&
-    scoringEvent.awards.some((award) => award.winner !== null && award.points > 0);
+    roundChangesZoneValues(before, result.state);
   if (animateScoring && scoringEvent) {
     displayScores = {
       top: scoringEvent.scoresBefore.top,
@@ -2503,7 +2624,7 @@ function performAction(
     ? CONFIG.ui.computerMoveHighlightMs
     : AI_CONFIG.moveDelayMs;
   if (animateScoring && scoringEvent) {
-    startScoringAnimation(scoringEvent, () => {
+    startScoringAnimation(scoringEvent, before, result.state, () => {
       handleResult(result, { skipCombatToast: true });
       scheduleComputerMoveIfNeeded(nextComputerDelay);
     });

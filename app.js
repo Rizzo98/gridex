@@ -789,9 +789,10 @@
       historyLimit: 40,
       maxBoardPx: 460,
       scoringStartDelayMs: 260,
-      scoringZoneDelayMs: 240,
+      scoringZoneDelayMs: 80,
       scoringCircleDelayMs: 150,
       scoringZoneHoldMs: 280,
+      scoringValueChangeMs: 460,
       scoringFinishDelayMs: 380,
       killBonusPopMs: 620
     }
@@ -7135,6 +7136,7 @@
     set("--turn-banner-ms", `${config.ui.turnBannerMs}ms`);
     set("--computer-move-ms", `${config.ui.computerMoveHighlightMs}ms`);
     set("--kill-bonus-pop-ms", `${config.ui.killBonusPopMs}ms`);
+    set("--scoring-value-change-ms", `${config.ui.scoringValueChangeMs}ms`);
     const handColumns = Math.max(
       1,
       ...PLAYER_IDS.map((player) => config.players[player].hand.length)
@@ -7228,6 +7230,7 @@
   var scoringToken = 0;
   var zoneBonusPops = /* @__PURE__ */ new Map();
   var zoneBonusPopTimer;
+  var displayZoneValues = null;
   function make(tag, className = "", text) {
     const node = document.createElement(tag);
     if (className) node.className = className;
@@ -7439,7 +7442,10 @@
     overlay.style.gridColumn = `${coords.col * zoneSize + 2} / span ${zoneSize}`;
     const controller = getZoneController(game, zoneIndex, CONFIG);
     overlay.dataset.controller = controller ?? "none";
-    const value = Math.max(0, Math.round(getZoneValue(game, zoneIndex, CONFIG)));
+    const value = Math.max(
+      0,
+      Math.round(displayZoneValues?.[zoneIndex] ?? getZoneValue(game, zoneIndex, CONFIG))
+    );
     const previousValue = zoneBonusPops.get(zoneIndex);
     if (previousValue !== void 0) overlay.classList.add("has-new-circles");
     const circle = make("span", "zone-circle");
@@ -7594,12 +7600,18 @@
       scoringTimer = void 0;
     }
   }
+  function clearScoringMarks() {
+    board.querySelectorAll(".zone-overlay.is-scoring").forEach((element) => element.classList.remove("is-scoring"));
+    board.querySelectorAll(".zone-circle").forEach((circle) => {
+      circle.classList.remove("is-lit", "is-changing", "is-gain", "is-loss");
+      delete circle.dataset.powerChange;
+    });
+  }
   function stopScoringSequence() {
     scoringToken += 1;
     clearScoringTimer();
     setScoringLock(false);
-    board.querySelectorAll(".zone-overlay.is-scoring").forEach((element) => element.classList.remove("is-scoring"));
-    board.querySelectorAll(".zone-circle.is-lit").forEach((element) => element.classList.remove("is-lit"));
+    clearScoringMarks();
   }
   function clearZoneBonusPopTimer() {
     if (zoneBonusPopTimer !== void 0) {
@@ -7610,6 +7622,43 @@
   function clearZoneBonusPopClasses() {
     board.querySelectorAll(".zone-circle.is-pop").forEach((element) => element.classList.remove("is-pop"));
     board.querySelectorAll(".zone-overlay.has-new-circles").forEach((element) => element.classList.remove("has-new-circles"));
+  }
+  function setZoneCircleValue(circle, value) {
+    const rounded = Math.max(0, Math.round(value));
+    circle.dataset.points = String(rounded);
+    circle.classList.toggle("has-wide-label", rounded >= 10);
+    const label = circle.querySelector(".zone-circle-label");
+    if (label) label.textContent = String(rounded);
+  }
+  function roundZoneDeltas(before, after) {
+    const count = getZoneCount(CONFIG);
+    return Array.from(
+      { length: count },
+      (_, zoneIndex) => (after.zoneValueOffsets[zoneIndex] ?? 0) - (before.zoneValueOffsets[zoneIndex] ?? 0)
+    );
+  }
+  function roundChangesZoneValues(before, after) {
+    return roundZoneDeltas(before, after).some((delta) => delta !== 0);
+  }
+  function buildZonePowerChanges(event, before, after) {
+    const awards = new Map(event.awards.map((award) => [award.zoneIndex, award]));
+    const deltas = roundZoneDeltas(before, after);
+    const changes = [];
+    for (let zoneIndex = 0; zoneIndex < deltas.length; zoneIndex += 1) {
+      const delta = deltas[zoneIndex] ?? 0;
+      if (delta === 0) continue;
+      const toValue = Math.max(0, Math.round(getZoneValue(after, zoneIndex, CONFIG)));
+      changes.push({
+        zoneIndex,
+        delta,
+        // Include any kill bonus earned by the action that ended the round; the
+        // round adjustment itself is applied on top of that value.
+        fromValue: Math.max(0, toValue - delta),
+        toValue,
+        award: awards.get(zoneIndex) ?? null
+      });
+    }
+    return changes;
   }
   function updateZoneBonusPops(before, after) {
     clearZoneBonusPopTimer();
@@ -7637,69 +7686,105 @@
     clearZoneBonusPopTimer();
     zoneBonusPops = /* @__PURE__ */ new Map();
     clearZoneBonusPopClasses();
+    displayZoneValues = null;
     syncScoreDisplayFromGame();
   }
-  function startScoringAnimation(event, onDone) {
+  function startScoringAnimation(event, before, after, onDone) {
     stopScoringSequence();
     const token = ++scoringToken;
+    const changes = buildZonePowerChanges(event, before, after);
+    const finalScores = { top: after.scores.top, bottom: after.scores.bottom };
+    const finalRound = after.winner === null ? after.round : event.round;
+    displayZoneValues = Array.from(
+      { length: getZoneCount(CONFIG) },
+      (_, zoneIndex) => Math.max(0, Math.round(getZoneValue(after, zoneIndex, CONFIG)))
+    );
+    for (const change of changes) displayZoneValues[change.zoneIndex] = change.fromValue;
     setScoringLock(true);
-    const awards = event.awards.filter((award) => award.winner !== null && award.points > 0);
     const finish = () => {
       if (token !== scoringToken) return;
       scoringTimer = void 0;
-      board.querySelectorAll(".zone-overlay.is-scoring").forEach((element) => element.classList.remove("is-scoring"));
-      board.querySelectorAll(".zone-circle.is-lit").forEach((element) => element.classList.remove("is-lit"));
+      clearScoringMarks();
       setScoringLock(false);
-      displayScores = { top: game.scores.top, bottom: game.scores.bottom };
-      displayRound = game.winner === null ? game.round : event.round;
+      displayScores = finalScores;
+      displayRound = finalRound;
+      displayZoneValues = null;
       render();
       onDone();
     };
     function scheduleZone(index) {
       if (token !== scoringToken) return;
-      if (index >= awards.length) {
+      if (index >= changes.length) {
         scoringTimer = window.setTimeout(finish, CONFIG.ui.scoringFinishDelayMs);
         return;
       }
       const delay = index === 0 ? CONFIG.ui.scoringStartDelayMs : CONFIG.ui.scoringZoneDelayMs;
       scoringTimer = window.setTimeout(() => beginZone(index), delay);
     }
+    function animatePowerChange(change, overlay, circle, index) {
+      if (token !== scoringToken) return;
+      const duration = Math.max(0, CONFIG.ui.scoringValueChangeMs);
+      const swapDelay = Math.round(duration * 0.36);
+      if (circle) {
+        circle.classList.remove("is-lit", "is-changing", "is-gain", "is-loss");
+        void circle.offsetWidth;
+        circle.classList.add("is-changing", change.delta > 0 ? "is-gain" : "is-loss");
+        circle.dataset.powerChange = change.delta > 0 ? "gain" : "loss";
+      }
+      scoringTimer = window.setTimeout(() => {
+        if (token !== scoringToken) return;
+        displayZoneValues[change.zoneIndex] = change.toValue;
+        if (circle) setZoneCircleValue(circle, change.toValue);
+        scoringTimer = window.setTimeout(() => {
+          if (token !== scoringToken) return;
+          circle?.classList.remove("is-changing", "is-gain", "is-loss");
+          if (circle) delete circle.dataset.powerChange;
+          overlay?.classList.remove("is-scoring");
+          scheduleZone(index + 1);
+        }, Math.max(0, duration - swapDelay));
+      }, swapDelay);
+    }
     function beginZone(index) {
       if (token !== scoringToken) return;
-      const award = awards[index];
-      if (!award) {
+      const change = changes[index];
+      if (!change) {
         scheduleZone(index + 1);
         return;
       }
       const overlay = board.querySelector(
-        `.zone-overlay[data-zone-index="${award.zoneIndex}"]`
+        `.zone-overlay[data-zone-index="${change.zoneIndex}"]`
       );
+      const circle = overlay?.querySelector(".zone-circle") ?? null;
+      circle?.classList.remove("is-pop");
+      overlay?.classList.remove("has-new-circles");
       overlay?.classList.add("is-scoring");
+      const award = change.award;
+      if (!award || award.winner === null || award.points <= 0) {
+        animatePowerChange(change, overlay, circle, index);
+        return;
+      }
       const points = Math.max(0, Math.round(award.points));
       const zoneWinner = award.winner;
+      const zoneChange = change;
       let lit = 0;
       function lightNext() {
         if (token !== scoringToken) return;
         if (lit >= points) {
           scoringTimer = window.setTimeout(() => {
             if (token !== scoringToken) return;
-            overlay?.classList.remove("is-scoring");
-            overlay?.querySelectorAll(".zone-circle.is-lit").forEach((element) => element.classList.remove("is-lit"));
-            scheduleZone(index + 1);
+            circle?.classList.remove("is-lit");
+            animatePowerChange(zoneChange, overlay, circle, index);
           }, CONFIG.ui.scoringZoneHoldMs);
           return;
         }
-        const circle = overlay?.querySelector(".zone-circle");
         if (circle) {
           circle.classList.remove("is-lit");
           void circle.offsetWidth;
           circle.classList.add("is-lit");
         }
-        if (zoneWinner) {
-          displayScores[zoneWinner] += 1;
-          renderScoreboard();
-          bumpScoreChip(zoneWinner);
-        }
+        displayScores[zoneWinner] += 1;
+        renderScoreboard();
+        bumpScoreChip(zoneWinner);
         lit += 1;
         scoringTimer = window.setTimeout(lightNext, CONFIG.ui.scoringCircleDelayMs);
       }
@@ -8779,7 +8864,7 @@
       const scoringEvent = effect.events.find(
         (event) => event.type === "roundScored"
       );
-      const animateScoring = scoringEvent !== void 0 && scoringEvent.awards.some((award) => award.winner !== null && award.points > 0);
+      const animateScoring = scoringEvent !== void 0 && roundChangesZoneValues(before, message.state);
       if (animateScoring && scoringEvent) {
         displayScores = { top: scoringEvent.scoresBefore.top, bottom: scoringEvent.scoresBefore.bottom };
         displayRound = scoringEvent.round;
@@ -8788,7 +8873,7 @@
       }
       updateZoneBonusPops(before, game);
       if (animateScoring && scoringEvent) {
-        startScoringAnimation(scoringEvent, () => {
+        startScoringAnimation(scoringEvent, before, message.state, () => {
           handleResult(
             { state: game, events: effect.events, combat: effect.combat },
             { skipCombatToast: true }
@@ -9072,7 +9157,7 @@
     const scoringEvent = result.events.find(
       (event) => event.type === "roundScored"
     );
-    const animateScoring = scoringEvent !== void 0 && scoringEvent.awards.some((award) => award.winner !== null && award.points > 0);
+    const animateScoring = scoringEvent !== void 0 && roundChangesZoneValues(before, result.state);
     if (animateScoring && scoringEvent) {
       displayScores = {
         top: scoringEvent.scoresBefore.top,
@@ -9096,7 +9181,7 @@
     }
     const nextComputerDelay = fromComputer ? CONFIG.ui.computerMoveHighlightMs : AI_CONFIG.moveDelayMs;
     if (animateScoring && scoringEvent) {
-      startScoringAnimation(scoringEvent, () => {
+      startScoringAnimation(scoringEvent, before, result.state, () => {
         handleResult(result, { skipCombatToast: true });
         scheduleComputerMoveIfNeeded(nextComputerDelay);
       });

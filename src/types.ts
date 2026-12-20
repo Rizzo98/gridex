@@ -159,9 +159,14 @@ export interface UiConfig {
   maxBoardPx: number;
   /** End-of-round scoring animation timings. */
   scoringStartDelayMs: number;
+  /** Pause between one zone's power-change animation and the next zone's. */
   scoringZoneDelayMs: number;
+  /** Delay between scoring pulses as a zone's points tick up. */
   scoringCircleDelayMs: number;
+  /** Beat after the final scoring pulse before the zone value changes. */
   scoringZoneHoldMs: number;
+  /** Duration of a zone badge's grow, shrink and jiggle power-change animation. */
+  scoringValueChangeMs: number;
   scoringFinishDelayMs: number;
   /** How long newly added kill-bonus circles pop before settling. */
   killBonusPopMs: number;

@@ -128,7 +128,7 @@ These controls apply in local mode, on your own turn in single-player mode, and 
 5. When a choice needs a target, valid cells/pawns light up bright yellow and a **Cancel** button appears. Tap a highlighted target to complete the manoeuvre.
 6. After two manoeuvres (or earlier if no legal manoeuvre remains) the turn passes automatically. There is no End Turn button.
 7. **Undo** (top-left) rolls back the last completed manoeuvre. **Restart** (top-right) asks for confirmation. The winning/losing/draw overlay also offers **Undo last manoeuvre** when there is history and **Back to menu**. In local mode the bar above the top hand shows **Local mode · pass & play** with a **Menu** button that returns to the mode picker (the current board is lost).
-8. The HUD shows each player's score and the current round. At the end of a full round the engine scores every zone: the dominating player's zone badge pulses once for each point as their animated score ticks up one by one, tied or empty zones are skipped, and input is blocked until the scoring animation finishes and the next turn banner appears. The next player's banner is delayed until after scoring.
+8. The HUD shows each player's score and the current round. At the end of a full round the engine scores every zone and adjusts zone power: each scoring zone pays its value to the dominating player and loses 1, while each empty zone gains 1. The round animation visits every zone whose power changes, one at a time in board order with a very short pause between them. A scoring zone's badge pulses once per point as that player's score ticks up one by one; then its badge — or an empty zone's badge gaining its point — grows with the old value, switches to the new value at its largest, and shrinks back down with a little jiggle. Zones whose value does not change are skipped. Input is blocked until the animation finishes and the next turn banner appears; that banner is delayed until after the animation.
 
 Visual feedback:
 
@@ -137,7 +137,7 @@ Visual feedback:
 - Enemy pawns, empty cells, action cells, tokens and counter-pieces (for Invert) all use the same bright highlight when they are valid targets.
 - Combat resolves at once and shows a short battle report with raw charges, Empower bonuses, effective power and the damage each pawn takes.
 - Turn changes animate a colour-coded turn banner over the board.
-- Each 2×2 zone shows a single circle badge at its centre with the zone's current point value written inside it; the badge takes the colour of the player currently dominating the zone, or a neutral colour on a tie/empty zone (zero-value zones use the same opaque badge), and updates live as pawns move and after each round's zone value changes. A kill bonus pops the badge and raises its label. Alternating zones use light and dark shades of the cell colour to distinguish the 3×3 zone layout.
+- Each 2×2 zone shows a single circle badge at its centre with the zone's current point value written inside it; the badge takes the colour of the player currently dominating the zone, or a neutral colour on a tie/empty zone (zero-value zones use the same opaque badge), and updates live as pawns move and after each round's zone value changes. A kill bonus pops the badge and raises its label. At the end of a round, each zone whose power changes gets a short grow, value-swap, shrink-and-jiggle animation (mint glow when it gains 1, red glow when it loses 1), run one zone at a time. Alternating zones use light and dark shades of the cell colour to distinguish the 3×3 zone layout.
 
 ## Rules as implemented
 
@@ -255,7 +255,7 @@ CONFIG = {
   ui: {
     turnBannerMs, computerMoveHighlightMs, toastMs, combatToastMs, historyLimit, maxBoardPx,
     scoringStartDelayMs, scoringZoneDelayMs, scoringCircleDelayMs,
-    scoringZoneHoldMs, scoringFinishDelayMs, killBonusPopMs,
+    scoringZoneHoldMs, scoringValueChangeMs, scoringFinishDelayMs, killBonusPopMs,
   },
 }
 

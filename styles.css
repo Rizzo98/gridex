@@ -1071,6 +1071,52 @@ button:focus-visible {
   }
 }
 
+/* End-of-round power change: grow, swap the number, shrink with a jiggle. */
+.zone-circle.is-changing {
+  animation: zone-value-change var(--scoring-value-change-ms, 460ms)
+    cubic-bezier(0.3, 0.7, 0.3, 1) both;
+}
+
+.zone-circle.is-changing.is-gain {
+  --zone-change-glow: var(--empowered);
+}
+
+.zone-circle.is-changing.is-loss {
+  --zone-change-glow: var(--danger);
+}
+
+@keyframes zone-value-change {
+  0% {
+    filter: none;
+    transform: scale(1) rotate(0deg);
+  }
+  36% {
+    filter: brightness(1.22) drop-shadow(0 0 5px var(--zone-change-glow, var(--zone-color)));
+    transform: scale(1.42) rotate(0deg);
+  }
+  54% {
+    filter: brightness(1.08) drop-shadow(0 0 3px var(--zone-change-glow, var(--zone-color)));
+    transform: scale(1.08) rotate(-7deg);
+  }
+  66% {
+    filter: none;
+    transform: scale(0.9) rotate(6deg);
+  }
+  78% {
+    transform: scale(1.05) rotate(-4deg);
+  }
+  88% {
+    transform: scale(0.97) rotate(2.5deg);
+  }
+  95% {
+    transform: scale(1.015) rotate(-1deg);
+  }
+  100% {
+    filter: none;
+    transform: scale(1) rotate(0deg);
+  }
+}
+
 /* ── Turn banner ─────────────────────────────────────────────────────────── */
 
 .turn-banner {

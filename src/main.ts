@@ -10,6 +10,7 @@ import {
   getActionZone,
   getAlignedLineAxis,
   getAlignedTokensForPawn,
+  getBoardZone,
   getChargeGain,
   getEmpowerBonus,
   getPawnAt,
@@ -578,6 +579,10 @@ function renderBoard(view: ModeView | null): void {
         }
       } else {
         cell.classList.add("board-cell");
+        const boardZone = getBoardZone(coord.row, coord.col, CONFIG);
+        if (boardZone) {
+          cell.dataset.zoneShade = (boardZone.row + boardZone.col) % 2 === 0 ? "light" : "dark";
+        }
       }
 
       const pawn = kind === "board" ? getPawnAt(game, coord.row, coord.col) : undefined;
@@ -615,22 +620,6 @@ function renderBoard(view: ModeView | null): void {
   }
 
   const zoneCount = getZoneCount(CONFIG);
-  const zoneSize = Math.max(1, Math.floor(CONFIG.zones.size));
-  const zoneGrid = Math.max(1, Math.ceil(size / zoneSize));
-  for (let boundary = 1; boundary < zoneGrid; boundary += 1) {
-    const line = boundary * zoneSize + 2;
-    const vertical = make("div", "zone-divider is-vertical");
-    vertical.setAttribute("aria-hidden", "true");
-    vertical.style.gridRow = `2 / span ${size}`;
-    vertical.style.gridColumn = `${line} / span 1`;
-    fragment.appendChild(vertical);
-
-    const horizontal = make("div", "zone-divider is-horizontal");
-    horizontal.setAttribute("aria-hidden", "true");
-    horizontal.style.gridRow = `${line} / span 1`;
-    horizontal.style.gridColumn = `2 / span ${size}`;
-    fragment.appendChild(horizontal);
-  }
   for (let zoneIndex = 0; zoneIndex < zoneCount; zoneIndex += 1) {
     fragment.appendChild(makeZoneOverlay(zoneIndex));
   }

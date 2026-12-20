@@ -33,6 +33,7 @@ import {
   getZoneController,
   getZoneCount,
   getZoneIndexAt,
+  getZonePawnCount,
   getZoneValue,
   getZoneOwner,
   hasAnyLegalAction,
@@ -1526,6 +1527,8 @@ test("zones are 2x2 subgrids with configured values and clear ownership", () => 
   assert.equal(getZoneCount(config), 9);
   assert.equal(state.zoneBonuses.length, 9);
   assert.deepEqual(state.zoneBonuses, new Array(9).fill(0));
+  assert.equal(state.zoneValueOffsets.length, 9);
+  assert.deepEqual(state.zoneValueOffsets, new Array(9).fill(0));
 
   // Top row 0, middle row 2/3/2, bottom row 0.
   const expected = [
@@ -1607,6 +1610,7 @@ test("a full round scores dominant zones after both players have played", () => 
   assert.equal(first.state.round, 1);
   assert.deepEqual(first.state.scores, { top: 0, bottom: 0 });
   assert.deepEqual(first.state.zoneBonuses, new Array(9).fill(0));
+  assert.deepEqual(first.state.zoneValueOffsets, new Array(9).fill(0));
   assert.equal(
     first.events.some((event) => event.type === "roundScored"),
     false,
@@ -1661,6 +1665,103 @@ test("a full round scores dominant zones after both players have played", () => 
     bottomCharges: 0,
   });
   assert.equal(byIndex.get(0)?.points, 0);
+
+  // Scored zones lose 1 value, empty zones gain 1, occupied ties stay put.
+  assert.deepEqual(second.state.zoneValueOffsets, [1, 1, 0, 0, -1, -1, 1, 1, 0]);
+  assert.deepEqual(
+    Array.from({ length: 9 }, (_, zoneIndex) => getZoneValue(second.state, zoneIndex, config)),
+    [1, 1, 0, 2, 2, 1, 1, 1, 0],
+  );
+});
+
+test("zone values keep shifting each round, never dropping below zero", () => {
+  const { config, state } = scenario({
+    editConfig: (c) => {
+      c.boardSize = 4;
+      c.zones.size = 2;
+      c.zones.values = [
+        [1, 0],
+        [0, 0],
+      ];
+      c.rules.manoeuvresPerTurn = 1;
+      c.zones.winScore = 100;
+    },
+    current: "bottom",
+    moves: 1,
+    pawns: [pawn("b", "bottom", 1, 1, 2), pawn("t", "top", 0, 0, 1)],
+    tokens: [],
+  });
+
+  const roundOneBottom = act(
+    state,
+    { kind: "pawnMove", pawnId: "b", to: { row: 1, col: 0 } },
+    config,
+  );
+  const roundOne = act(
+    roundOneBottom.state,
+    { kind: "pawnMove", pawnId: "t", to: { row: 0, col: 1 } },
+    config,
+  );
+  assert.deepEqual(roundOne.state.scores, { top: 0, bottom: 1 });
+  assert.deepEqual(roundOne.state.zoneValueOffsets, [-1, 1, 1, 1]);
+  assert.deepEqual(
+    Array.from({ length: 4 }, (_, zoneIndex) => getZoneValue(roundOne.state, zoneIndex, config)),
+    [0, 1, 1, 1],
+  );
+
+  // Round two: zone 0 is still won by bottom but is worth 0, so it pays
+  // nothing and does not decay below 0; the three empty zones grow again.
+  const roundTwoBottom = act(
+    roundOne.state,
+    { kind: "pawnMove", pawnId: "b", to: { row: 1, col: 1 } },
+    config,
+  );
+  const roundTwo = act(
+    roundTwoBottom.state,
+    { kind: "pawnMove", pawnId: "t", to: { row: 0, col: 0 } },
+    config,
+  );
+  assert.deepEqual(roundTwo.state.scores, { top: 0, bottom: 1 });
+  assert.deepEqual(roundTwo.state.zoneValueOffsets, [-1, 2, 2, 2]);
+  assert.deepEqual(
+    Array.from({ length: 4 }, (_, zoneIndex) => getZoneValue(roundTwo.state, zoneIndex, config)),
+    [0, 2, 2, 2],
+  );
+});
+
+test("a zero-charge pawn still occupies its zone and blocks empty-zone growth", () => {
+  const { config, state } = scenario({
+    editConfig: (c) => {
+      c.boardSize = 4;
+      c.zones.size = 2;
+      c.zones.values = [
+        [2, 0],
+        [0, 0],
+      ];
+      c.rules.manoeuvresPerTurn = 1;
+      c.zones.winScore = 100;
+    },
+    current: "bottom",
+    moves: 1,
+    pawns: [pawn("b-zero", "bottom", 1, 1, 0), pawn("t-other", "top", 3, 3, 1)],
+    tokens: [],
+  });
+
+  assert.equal(getZonePawnCount(state, 0, config), 1);
+  const bottomMove = act(
+    state,
+    { kind: "pawnMove", pawnId: "b-zero", to: { row: 1, col: 0 } },
+    config,
+  );
+  const scored = act(
+    bottomMove.state,
+    { kind: "pawnMove", pawnId: "t-other", to: { row: 3, col: 2 } },
+    config,
+  );
+
+  // Zone 0 is a 0-vs-0 tie but contains a pawn, so it stays at 2.
+  assert.deepEqual(scored.state.zoneValueOffsets, [0, 1, 1, 0]);
+  assert.equal(getZoneValue(scored.state, 0, config), 2);
 });
 
 test("kill bonuses persist per zone, raise the zone value, and cap at the configured limit", () => {

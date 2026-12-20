@@ -137,7 +137,7 @@ Visual feedback:
 - Enemy pawns, empty cells, action cells, tokens and counter-pieces (for Invert) all use the same bright highlight when they are valid targets.
 - Combat resolves at once and shows a short battle report with raw charges, Empower bonuses, effective power and the damage each pawn takes.
 - Turn changes animate a colour-coded turn banner over the board.
-- Each 2×2 zone shows a single circle badge at its centre with the zone's current point value written inside it; the badge takes the colour of the player currently dominating the zone, or a neutral colour on a tie/empty zone (zero-value zones use the same opaque badge), and updates live as pawns move. A kill bonus pops the badge and raises its label. Thin divider lines mark the 3×3 zone boundaries.
+- Each 2×2 zone shows a single circle badge at its centre with the zone's current point value written inside it; the badge takes the colour of the player currently dominating the zone, or a neutral colour on a tie/empty zone (zero-value zones use the same opaque badge), and updates live as pawns move and after each round's zone value changes. A kill bonus pops the badge and raises its label. Alternating zones use light and dark shades of the cell colour to distinguish the 3×3 zone layout.
 
 ## Rules as implemented
 
@@ -194,13 +194,17 @@ The UI reflects this in menu descriptions, target highlights, split targets and 
 - Damage is applied to raw charges, not to effective power. For example, an empowered power-2 pawn (power 4) versus a normal power-3 pawn: the defender takes 4 damage and dies, the attacker takes 3 damage and dies (it only had 2 charges), so both are destroyed.
 - The Attack token is consumed and the manoeuvre spent even if both pawns survive or both are destroyed.
 - Losing your last pawn loses the game immediately — including when the attacker is the one destroyed. If both players lose their last pawn simultaneously, the result is a draw.
-- **Kill bonus:** every pawn destroyed in combat raises the value of the zone containing that pawn's cell by 1, up to the configured cap of +5 above the zone's base value (configurable with `zones.killBonusCap`). The bonus is persistent for the whole game. If both pawns are destroyed in the same zone, the zone gains +2; if they fall in different zones, each zone gains +1 in its own right.
+- **Kill bonus:** every pawn destroyed in combat raises the value of the zone containing that pawn's cell by 1, up to the configured cap of +5 above the zone's base value (configurable with `zones.killBonusCap`). The bonus is persistent for the whole game. If both pawns are destroyed in the same zone, the zone gains +2; if they fall in different zones, each zone gains +1 in its own right. Kill bonuses are added on top of the zone's current value, which also changes at end-of-round scoring (see below).
 
 ### Zones, rounds and scoring
 
 - The 6×6 board is divided into nine 2×2 zones in a 3×3 layout. Base zone values are configured in `CONFIG.zones.values` (top row 0, middle row 2 / 3 / 2, bottom row 0 by default). Change the top/bottom rows to 1 in the config to make every zone worth points.
 - A **round** is one turn for each player: the starting player plays a full turn, then the other player plays a full turn, and scoring happens after both have played. The round counter starts at 1 and increases after each scoring.
-- At scoring, each zone's charge sum is computed for both players from their pawns inside the zone. The player with the strictly higher sum gains the zone's current value (base + kill bonus). A tie — including an empty zone, or two sides with equal charge sums — awards no points.
+- Each zone's current value starts at its configured base value and changes persistently at the end of every round:
+  - **Scored zone:** when a player is awarded the zone's points, the zone's value drops by 1 for future rounds. A zone worth 0 awards no points and does not drop below 0.
+  - **Empty zone:** a zone containing no pawns at all (of either player) gains 1 value at the end of the round, even if its base value was 0.
+  - **Occupied tie:** a zone with pawns in it that awards no points because both players have equal charge sums keeps the same value.
+- At scoring, each zone's charge sum is computed for both players from their pawns inside the zone. The player with the strictly higher sum gains the zone's current value (base value + kill bonus + round value adjustments). A tie — including an empty zone, or two sides with equal charge sums — awards no points. Scoring pays out the zone's value before that zone's value drops by 1 for the next round.
 - A player wins by **reaching the win score** (`CONFIG.zones.winScore`, default 20) at end-of-round scoring. If both players reach it in the same scoring, the higher score wins; if their scores are equal, the game is a draw. Immediate elimination (no enemy pawns) still wins at once, before any scoring. Score changes and zone awards are engine state/events, so undo, online sync and the AI search all see the same rules.
 
 ### Turn flow, stalemates and wins
@@ -287,7 +291,7 @@ The hand grid automatically uses as many equal slot columns as the largest start
 | [src/net.ts](src/net.ts) | PeerJS host/guest links, join handshake, heartbeats and disconnect detection. |
 | [src/theme.ts](src/theme.ts) | Copies config colours/timings to CSS custom properties. |
 | [src/icons.ts](src/icons.ts) | Inline SVG icon set (no external requests). |
-| [tests/engine.test.ts](tests/engine.test.ts) | 48 engine tests: setup, legality, combat, free queen-like pawn moves, split, axes, charge cap, turn flow, auto-pass/draw, zone control, end-of-round scoring, kill bonuses, score wins and input immutability. |
+| [tests/engine.test.ts](tests/engine.test.ts) | 50 engine tests: setup, legality, combat, free queen-like pawn moves, split, axes, charge cap, turn flow, auto-pass/draw, zone control, end-of-round scoring, dynamic zone values, kill bonuses, score wins and input immutability. |
 | [tests/protocol.test.ts](tests/protocol.test.ts) | 13 protocol tests: codes, links, messages, snapshots and malformed input. |
 | [tests/ai.test.ts](tests/ai.test.ts) | 14 computer-opponent tests: move generation matches legality across random playouts, zero-sum/terminal evaluation, score and zone-control evaluation, search immutability and deterministic temperature-0 search, softmax probabilities and sampling, injected-RNG root sampling, mate-in-one, zero-budget fallback, no-move/terminal handling, self-play smoke test and charge-cap move filtering. |
 | [tests/ai-training.test.ts](tests/ai-training.test.ts) | 8 AI-training tests: genome decode/round-trip, bounded deterministic mutation/crossover, pairing and color balance, +1/−1/0 fitness accounting, score/material adjudication, capped-match cap/determinism, worker-pool parity with in-process matches, and a complete mini training run with saved best weights. |

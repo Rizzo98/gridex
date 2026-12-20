@@ -615,6 +615,8 @@ button:focus-visible {
 
 .board {
   --board-size: 320px;
+  --zone-shade-light: color-mix(in srgb, var(--cell) 74%, var(--on-color));
+  --zone-shade-dark: color-mix(in srgb, var(--cell) 80%, var(--cell-ink));
   position: relative;
   display: grid;
   flex: none;
@@ -645,6 +647,7 @@ button:focus-visible {
 }
 
 .cell {
+  --cell-tone: var(--cell);
   position: relative;
   display: flex;
   align-items: center;
@@ -658,7 +661,7 @@ button:focus-visible {
   line-height: 1;
   appearance: none;
   cursor: default;
-  background: var(--cell);
+  background: var(--cell-tone);
   border: 0;
   border-radius: 8px;
   -webkit-appearance: none;
@@ -671,10 +674,18 @@ button:focus-visible {
 }
 
 .board-cell {
-  background: var(--cell);
+  background: var(--cell-tone);
   box-shadow:
     inset 0 1px 0 color-mix(in srgb, var(--on-color) 55%, transparent),
     inset 0 -2px 0 color-mix(in srgb, var(--bg) 12%, transparent);
+}
+
+.board-cell[data-zone-shade="light"] {
+  --cell-tone: var(--zone-shade-light);
+}
+
+.board-cell[data-zone-shade="dark"] {
+  --cell-tone: var(--zone-shade-dark);
 }
 
 .action-cell {
@@ -718,7 +729,7 @@ button:focus-visible {
 
 .cell.is-target {
   z-index: 2;
-  background: color-mix(in srgb, var(--highlight) 32%, var(--cell));
+  background: color-mix(in srgb, var(--highlight) 32%, var(--cell-tone));
   outline: 2px solid var(--highlight);
   outline-offset: 0;
   box-shadow:
@@ -1034,28 +1045,6 @@ button:focus-visible {
 
 .zone-overlay.is-scoring {
   z-index: 4;
-}
-
-.zone-divider {
-  position: relative;
-  z-index: 1;
-  pointer-events: none;
-  background: color-mix(in srgb, var(--on-color) 42%, transparent);
-  border-radius: 999px;
-}
-
-.zone-divider.is-vertical {
-  width: 2px;
-  margin-left: -1px;
-  justify-self: start;
-  align-self: stretch;
-}
-
-.zone-divider.is-horizontal {
-  height: 2px;
-  margin-top: -1px;
-  align-self: start;
-  justify-self: stretch;
 }
 
 .zone-circle.is-lit {

@@ -61,7 +61,7 @@ test("invalid codes are rejected", () => {
 });
 
 test("match peer IDs and invite URLs are built consistently", () => {
-  assert.equal(matchPeerId("k7m-2qx"), "wargame-v3-K7M2QX");
+  assert.equal(matchPeerId("k7m-2qx"), "wargame-v4-K7M2QX");
   const invite = buildInviteUrl("https://example.github.io/WarGame/?foo=bar#rules", "k7m2qx");
   const url = new URL(invite);
   assert.equal(url.origin, "https://example.github.io");
@@ -198,6 +198,10 @@ test("isGameState accepts the engine's initial state and rejects broken snapshot
   assert.equal(isGameState({ ...base, zoneBonuses: new Array(9).fill(0) }), true);
   assert.equal(isGameState({ ...base, zoneBonuses: [-1] }), false);
   assert.equal(isGameState({ ...base, zoneBonuses: "no" }), false);
+  assert.equal(isGameState({ ...base, zoneValueOffsets: new Array(9).fill(0) }), true);
+  assert.equal(isGameState({ ...base, zoneValueOffsets: [-1, 2] }), true);
+  assert.equal(isGameState({ ...base, zoneValueOffsets: [1.5] }), false);
+  assert.equal(isGameState({ ...base, zoneValueOffsets: "no" }), false);
 
   const handToken = structuredClone(base.tokens[0]!);
   assert.equal(handToken.location, "hand");

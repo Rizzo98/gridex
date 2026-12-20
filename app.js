@@ -755,7 +755,9 @@
         [0, 0, 0]
       ],
       // Each pawn destroyed in combat adds +1 to its zone, up to this cap
-      // above the zone's base value. The bonus lasts the whole game.
+      // above the zone's base value. The bonus lasts the whole game. Zone
+      // values also change at end of round: -1 when the zone scores points,
+      // +1 when the zone has no pawns, unchanged on an occupied tie.
       killBonusCap: 5,
       // First player to reach this score at end-of-round scoring wins.
       winScore: 20
@@ -804,33 +806,33 @@
     moveDelayMs: 550,
     temperature: 0,
     weights: {
-      "charge": 105.84714318118893,
+      "charge": 127.2888777747878,
       "pawn": 367.21781352940616,
       "advancement": 12.385061662722013,
-      "centerColumn": 3.8983635799610155,
-      "score": 500,
-      "zoneControl": 120,
+      "centerColumn": 3.296382961933229,
+      "score": 493.8598210204262,
+      "zoneControl": 186.87487808946534,
       "zoneCharge": 25,
-      "empowerPower": 32.36123749343047,
+      "empowerPower": 29.265046464986497,
       "tokenInHand": {
-        "charge": 9.093460765687196,
-        "attack": 85.49410437898582,
+        "charge": 9.51713797248536,
+        "attack": 119.07880006796232,
         "split": 46.99622243370254,
         "empower": 24.743805490509654
       },
       "tokenActive": {
         "charge": 88.43386904582574,
-        "attack": 42.461999841702855,
+        "attack": 35.31939852273535,
         "split": 120.31600380327085,
-        "empower": 11.241526156265868
+        "empower": 9.418040809444182
       },
       "tokenConsumed": {
-        "charge": 12.059881772150682,
-        "attack": 5.197287989292909,
-        "split": 25.117036287822014,
-        "empower": 3.239087794613595
+        "charge": 37.01369370588679,
+        "attack": 1.4156792328113124,
+        "split": 17.913897462978365,
+        "empower": 2.53846083272104
       },
-      "tokenAligned": 1.3031334542247635
+      "tokenAligned": 1.009102862964903
     }
   };
 
@@ -940,7 +942,8 @@
     const base = getZoneBaseValue(config, coords.row, coords.col);
     const cap = Math.max(0, config.zones.killBonusCap);
     const bonus = Math.min(Math.max(0, state.zoneBonuses[zoneIndex] ?? 0), cap);
-    return base + bonus;
+    const offset = state.zoneValueOffsets[zoneIndex] ?? 0;
+    return Math.max(0, base + bonus + offset);
   }
   function getZoneChargeTotals(state, zoneIndex, config) {
     const totals = { top: 0, bottom: 0 };
@@ -950,6 +953,13 @@
       }
     }
     return totals;
+  }
+  function getZonePawnCount(state, zoneIndex, config) {
+    let count = 0;
+    for (const pawn of state.pawns) {
+      if (getZoneIndexAt(pawn.row, pawn.col, config) === zoneIndex) count += 1;
+    }
+    return count;
   }
   function getZoneController(state, zoneIndex, config) {
     const totals = getZoneChargeTotals(state, zoneIndex, config);
@@ -1132,7 +1142,8 @@
       nextTokenNumber: 1,
       scores: { top: 0, bottom: 0 },
       round: 1,
-      zoneBonuses: new Array(getZoneCount(config)).fill(0)
+      zoneBonuses: new Array(getZoneCount(config)).fill(0),
+      zoneValueOffsets: new Array(getZoneCount(config)).fill(0)
     };
     let pawnCounter = 0;
     let tokenCounter = 0;
@@ -1177,7 +1188,8 @@
       nextTokenNumber: state.nextTokenNumber,
       scores: { top: state.scores.top, bottom: state.scores.bottom },
       round: state.round,
-      zoneBonuses: state.zoneBonuses.slice()
+      zoneBonuses: state.zoneBonuses.slice(),
+      zoneValueOffsets: state.zoneValueOffsets.slice()
     };
   }
   function fail(error) {
@@ -1485,9 +1497,15 @@
       for (let zoneCol = 0; zoneCol < grid; zoneCol += 1) {
         const zoneIndex = zoneRow * grid + zoneCol;
         const totals = getZoneChargeTotals(state, zoneIndex, config);
+        const pawnCount = getZonePawnCount(state, zoneIndex, config);
         const winner = totals.top === totals.bottom ? null : totals.top > totals.bottom ? "top" : "bottom";
         const points = getZoneValue(state, zoneIndex, config);
-        if (winner !== null && points > 0) state.scores[winner] += points;
+        if (winner !== null && points > 0) {
+          state.scores[winner] += points;
+          state.zoneValueOffsets[zoneIndex] = (state.zoneValueOffsets[zoneIndex] ?? 0) - 1;
+        } else if (pawnCount === 0) {
+          state.zoneValueOffsets[zoneIndex] = (state.zoneValueOffsets[zoneIndex] ?? 0) + 1;
+        }
         awards.push({
           zoneIndex,
           zoneRow,
@@ -1734,7 +1752,7 @@
     return filtered;
   }
   function stateKey(state) {
-    let key = `${state.currentPlayer}|${state.manoeuvresLeft}|${state.round}|${state.scores.top},${state.scores.bottom}|${state.zoneBonuses.join(",")}|`;
+    let key = `${state.currentPlayer}|${state.manoeuvresLeft}|${state.round}|${state.scores.top},${state.scores.bottom}|${state.zoneBonuses.join(",")}|${state.zoneValueOffsets.join(",")}|`;
     for (const pawn of state.pawns) {
       key += `${pawn.id}:${pawn.owner}:${pawn.row},${pawn.col},${pawn.charges};`;
     }
@@ -6221,8 +6239,8 @@
   var $dd0187d7f28e386f$export$2e2bcd8739ae039 = (0, $416260bce337df90$export$ecd1fc136c422448);
 
   // src/protocol.ts
-  var PROTOCOL_VERSION = 3;
-  var MATCH_PEER_PREFIX = "wargame-v3-";
+  var PROTOCOL_VERSION = 4;
+  var MATCH_PEER_PREFIX = "wargame-v4-";
   var MATCH_CODE_LENGTH = 6;
   var MATCH_CODE_ALPHABET = "ABCDEFGHJKMNPQRSTUVWXYZ23456789";
   function generateMatchCode(random = Math.random) {
@@ -6365,6 +6383,11 @@
     if (!Number.isSafeInteger(value.round) || value.round < 1) return false;
     if (!Array.isArray(value.zoneBonuses) || !value.zoneBonuses.every(
       (bonus) => typeof bonus === "number" && Number.isSafeInteger(bonus) && bonus >= 0
+    )) {
+      return false;
+    }
+    if (!Array.isArray(value.zoneValueOffsets) || !value.zoneValueOffsets.every(
+      (offset) => typeof offset === "number" && Number.isSafeInteger(offset)
     )) {
       return false;
     }
@@ -7485,6 +7508,10 @@
           }
         } else {
           cell.classList.add("board-cell");
+          const boardZone = getBoardZone(coord.row, coord.col, CONFIG);
+          if (boardZone) {
+            cell.dataset.zoneShade = (boardZone.row + boardZone.col) % 2 === 0 ? "light" : "dark";
+          }
         }
         const pawn = kind === "board" ? getPawnAt(game, coord.row, coord.col) : void 0;
         const placedToken = kind === "action" ? getTokenAt(game, coord.row, coord.col) : void 0;
@@ -7514,21 +7541,6 @@
       }
     }
     const zoneCount = getZoneCount(CONFIG);
-    const zoneSize = Math.max(1, Math.floor(CONFIG.zones.size));
-    const zoneGrid = Math.max(1, Math.ceil(size / zoneSize));
-    for (let boundary = 1; boundary < zoneGrid; boundary += 1) {
-      const line = boundary * zoneSize + 2;
-      const vertical = make("div", "zone-divider is-vertical");
-      vertical.setAttribute("aria-hidden", "true");
-      vertical.style.gridRow = `2 / span ${size}`;
-      vertical.style.gridColumn = `${line} / span 1`;
-      fragment.appendChild(vertical);
-      const horizontal = make("div", "zone-divider is-horizontal");
-      horizontal.setAttribute("aria-hidden", "true");
-      horizontal.style.gridRow = `${line} / span 1`;
-      horizontal.style.gridColumn = `2 / span ${size}`;
-      fragment.appendChild(horizontal);
-    }
     for (let zoneIndex = 0; zoneIndex < zoneCount; zoneIndex += 1) {
       fragment.appendChild(makeZoneOverlay(zoneIndex));
     }

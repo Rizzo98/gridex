@@ -252,14 +252,15 @@ export function getZoneBaseValue(config: GameConfig, zoneRow: number, zoneCol: n
   return config.zones.values[zoneRow]?.[zoneCol] ?? 0;
 }
 
-/** Current value of a zone: base value + its capped kill bonus. */
+/** Current value of a zone: base value + capped kill bonus + round adjustments. */
 export function getZoneValue(state: GameState, zoneIndex: number, config: GameConfig): number {
   const coords = getZoneCoords(zoneIndex, config);
   if (!coords) return 0;
   const base = getZoneBaseValue(config, coords.row, coords.col);
   const cap = Math.max(0, config.zones.killBonusCap);
   const bonus = Math.min(Math.max(0, state.zoneBonuses[zoneIndex] ?? 0), cap);
-  return base + bonus;
+  const offset = state.zoneValueOffsets[zoneIndex] ?? 0;
+  return Math.max(0, base + bonus + offset);
 }
 
 /** Sum of each player's pawn charges inside a zone. */
@@ -275,6 +276,19 @@ export function getZoneChargeTotals(
     }
   }
   return totals;
+}
+
+/** Number of pawns (of either player) currently standing inside a zone. */
+export function getZonePawnCount(
+  state: GameState,
+  zoneIndex: number,
+  config: GameConfig,
+): number {
+  let count = 0;
+  for (const pawn of state.pawns) {
+    if (getZoneIndexAt(pawn.row, pawn.col, config) === zoneIndex) count += 1;
+  }
+  return count;
 }
 
 /** Player with strictly more charges in a zone, or null on a tie or empty zone. */
@@ -584,6 +598,7 @@ export function createInitialState(config: GameConfig): GameState {
     scores: { top: 0, bottom: 0 },
     round: 1,
     zoneBonuses: new Array<number>(getZoneCount(config)).fill(0),
+    zoneValueOffsets: new Array<number>(getZoneCount(config)).fill(0),
   };
 
   let pawnCounter = 0;
@@ -641,6 +656,7 @@ export function cloneGameState(state: GameState): GameState {
     scores: { top: state.scores.top, bottom: state.scores.bottom },
     round: state.round,
     zoneBonuses: state.zoneBonuses.slice(),
+    zoneValueOffsets: state.zoneValueOffsets.slice(),
   };
 }
 
@@ -1008,8 +1024,10 @@ function executeAction(
 }
 
 /**
- * Award every zone to the player with strictly more charges in it. Tied and
- * empty zones award nothing. Returns one award per zone in row-major order.
+ * Award every zone to the player with strictly more charges in it, then update
+ * each zone's persistent value for next round: a zone that paid out points
+ * loses 1 value, a zone with no pawns at all gains 1 value, and an occupied
+ * tie is left unchanged. Returns one award per zone in row-major order.
  */
 function scoreBoardZones(state: GameState, config: GameConfig): ZoneAward[] {
   const grid = getZoneGridSize(config);
@@ -1018,10 +1036,16 @@ function scoreBoardZones(state: GameState, config: GameConfig): ZoneAward[] {
     for (let zoneCol = 0; zoneCol < grid; zoneCol += 1) {
       const zoneIndex = zoneRow * grid + zoneCol;
       const totals = getZoneChargeTotals(state, zoneIndex, config);
+      const pawnCount = getZonePawnCount(state, zoneIndex, config);
       const winner: PlayerId | null =
         totals.top === totals.bottom ? null : totals.top > totals.bottom ? "top" : "bottom";
       const points = getZoneValue(state, zoneIndex, config);
-      if (winner !== null && points > 0) state.scores[winner] += points;
+      if (winner !== null && points > 0) {
+        state.scores[winner] += points;
+        state.zoneValueOffsets[zoneIndex] = (state.zoneValueOffsets[zoneIndex] ?? 0) - 1;
+      } else if (pawnCount === 0) {
+        state.zoneValueOffsets[zoneIndex] = (state.zoneValueOffsets[zoneIndex] ?? 0) + 1;
+      }
       awards.push({
         zoneIndex,
         zoneRow,

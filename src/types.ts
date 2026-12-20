@@ -59,6 +59,11 @@ export interface GameState {
   round: number;
   /** Persistent kill bonus per board zone, in row-major zone order. */
   zoneBonuses: number[];
+  /**
+   * Persistent value adjustments from end-of-round zone rules, in row-major
+   * zone order: a scored zone loses 1, an empty zone gains 1. Signed.
+   */
+  zoneValueOffsets: number[];
 }
 
 export interface ZoneAward {
@@ -68,7 +73,7 @@ export interface ZoneAward {
   zoneCol: number;
   /** Player with the strictly higher charge sum in the zone, or null on a tie/empty zone. */
   winner: PlayerId | null;
-  /** Current point value of the zone (base value + kill bonus). */
+  /** Current point value of the zone (base value + kill bonus + value offsets). */
   points: number;
   topCharges: number;
   bottomCharges: number;

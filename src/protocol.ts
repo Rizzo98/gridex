@@ -13,8 +13,8 @@ import type {
   Winner,
 } from "./types.ts";
 
-export const PROTOCOL_VERSION = 3;
-export const MATCH_PEER_PREFIX = "wargame-v3-";
+export const PROTOCOL_VERSION = 4;
+export const MATCH_PEER_PREFIX = "wargame-v4-";
 export const MATCH_CODE_LENGTH = 6;
 /** Ambiguous characters (0/O, 1/I/L) are left out so codes are easy to read aloud. */
 export const MATCH_CODE_ALPHABET = "ABCDEFGHJKMNPQRSTUVWXYZ23456789";
@@ -274,6 +274,14 @@ export function isGameState(value: unknown): value is GameState {
     !Array.isArray(value.zoneBonuses) ||
     !value.zoneBonuses.every(
       (bonus) => typeof bonus === "number" && Number.isSafeInteger(bonus) && bonus >= 0,
+    )
+  ) {
+    return false;
+  }
+  if (
+    !Array.isArray(value.zoneValueOffsets) ||
+    !value.zoneValueOffsets.every(
+      (offset) => typeof offset === "number" && Number.isSafeInteger(offset),
     )
   ) {
     return false;

@@ -37,15 +37,22 @@ import { TrainingRun } from "../dev/ai-training/training.ts";
 import type { TrainingConfig } from "../dev/ai-training/training.ts";
 
 test("genome multipliers decode to EvalWeights and round-trip", () => {
-  assert.equal(GENE_COUNT, 21);
-  assert.equal(GENE_FIELDS.length, 21);
-  assert.deepEqual(Object.keys(AI_CONFIG.weights.tokenInHand).sort(), [
-    "attack",
-    "charge",
-    "empower",
-    "split",
-  ]);
-  assert.ok(GENE_FIELDS.every((field) => !field.id.includes("movement")));
+  assert.equal(GENE_COUNT, 8);
+  assert.equal(GENE_FIELDS.length, 8);
+  assert.deepEqual(
+    GENE_FIELDS.map((field) => field.id),
+    [
+      "charge",
+      "pawn",
+      "advancement",
+      "centerColumn",
+      "score",
+      "zoneControl",
+      "zoneCharge",
+      "ap",
+    ],
+  );
+  assert.ok(GENE_FIELDS.every((field) => !field.id.includes("token")));
 
   const baseline = baselineGenome();
   assert.deepEqual(decodeGenome(baseline), AI_CONFIG.weights);
@@ -53,8 +60,7 @@ test("genome multipliers decode to EvalWeights and round-trip", () => {
 
   const doubled = decodeGenome(GENE_FIELDS.map(() => 2));
   assert.equal(doubled.charge, AI_CONFIG.weights.charge * 2);
-  assert.equal(doubled.tokenInHand.attack, AI_CONFIG.weights.tokenInHand.attack * 2);
-  assert.equal(doubled.tokenConsumed.empower, AI_CONFIG.weights.tokenConsumed.empower * 2);
+  assert.equal(doubled.ap, AI_CONFIG.weights.ap * 2);
   assert.equal(doubled.score, AI_CONFIG.weights.score * 2);
   assert.equal(doubled.zoneControl, AI_CONFIG.weights.zoneControl * 2);
   assert.equal(doubled.zoneCharge, AI_CONFIG.weights.zoneCharge * 2);

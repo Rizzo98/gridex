@@ -493,7 +493,7 @@ test("Hall of Fame persists across generations and is saved with the run", async
       assert.ok(Number.isFinite(entry.benchmarkScore));
       assert.equal(entry.individual.benchmarkScore, entry.benchmarkScore);
       assert.ok(entry.individual.generation >= 1 && entry.individual.generation <= 2);
-      assert.equal(entry.individual.genome.length, 21);
+      assert.equal(entry.individual.genome.length, 8);
     }
     assert.ok(snapshot.bestEver);
     assert.ok(Number.isFinite(snapshot.bestEver.benchmarkScore));

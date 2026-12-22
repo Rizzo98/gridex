@@ -17,7 +17,7 @@ import {
   normalizeMatchCode,
   parseClientMessage,
   parseHostMessage,
-  parseManoeuvre,
+  parseMove,
 } from "../src/protocol.ts";
 
 // ── match codes and links ───────────────────────────────────────────────────
@@ -61,7 +61,7 @@ test("invalid codes are rejected", () => {
 });
 
 test("match peer IDs and invite URLs are built consistently", () => {
-  assert.equal(matchPeerId("k7m-2qx"), "wargame-v4-K7M2QX");
+  assert.equal(matchPeerId("k7m-2qx"), "wargame-v5-K7M2QX");
   const invite = buildInviteUrl("https://example.github.io/WarGame/?foo=bar#rules", "k7m2qx");
   const url = new URL(invite);
   assert.equal(url.origin, "https://example.github.io");
@@ -71,72 +71,70 @@ test("match peer IDs and invite URLs are built consistently", () => {
   assert.equal(url.hash, "");
 });
 
-// ── manoeuvre parsing ───────────────────────────────────────────────────────
+// ── move parsing ────────────────────────────────────────────────────────────
 
-test("parseManoeuvre accepts valid actions and strips unknown properties", () => {
+test("parseMove accepts valid moves and strips unknown properties", () => {
   assert.deepEqual(
-    parseManoeuvre({
-      kind: "pawnMove",
+    parseMove({
+      kind: "move",
       pawnId: "pawn-bottom-1",
       to: { row: 4, col: 2, extra: true },
       unexpected: "value",
     }),
-    { kind: "pawnMove", pawnId: "pawn-bottom-1", to: { row: 4, col: 2 } },
+    { kind: "move", pawnId: "pawn-bottom-1", to: { row: 4, col: 2 } },
   );
 
   assert.deepEqual(
-    parseManoeuvre({
-      kind: "tokenActivate",
-      pawnId: "pawn-top-2",
-      tokenId: "token-top-3",
-      to: { row: -1, col: 2 },
+    parseMove({
+      kind: "shift",
+      from: { row: 6, col: 5 },
+      to: { row: 6, col: 4 },
     }),
     {
-      kind: "tokenActivate",
-      pawnId: "pawn-top-2",
-      tokenId: "token-top-3",
-      to: { row: -1, col: 2 },
+      kind: "shift",
+      from: { row: 6, col: 5 },
+      to: { row: 6, col: 4 },
     },
   );
 
   assert.deepEqual(
-    parseManoeuvre({ kind: "tokenActivate", pawnId: "p", tokenId: "t", targetPawnId: "enemy" }),
-    { kind: "tokenActivate", pawnId: "p", tokenId: "t", targetPawnId: "enemy" },
+    parseMove({ kind: "charge", pawnId: "p", ap: { row: 1, col: 0 } }),
+    { kind: "charge", pawnId: "p", ap: { row: 1, col: 0 } },
   );
-  assert.deepEqual(parseManoeuvre({ kind: "tokenStep", tokenId: "t", to: { row: 6, col: 2 } }), {
-    kind: "tokenStep",
-    tokenId: "t",
-    to: { row: 6, col: 2 },
-  });
-  assert.deepEqual(parseManoeuvre({ kind: "tokenFlip", tokenId: "t" }), {
-    kind: "tokenFlip",
-    tokenId: "t",
-  });
-  assert.deepEqual(parseManoeuvre({ kind: "tokenSwap", tokenId: "a", withTokenId: "b" }), {
-    kind: "tokenSwap",
-    tokenId: "a",
-    withTokenId: "b",
-  });
+  assert.deepEqual(
+    parseMove({
+      kind: "attack",
+      pawnId: "p",
+      targetPawnId: "enemy",
+      ap: { row: 0, col: 2 },
+      extra: true,
+    }),
+    { kind: "attack", pawnId: "p", targetPawnId: "enemy", ap: { row: 0, col: 2 } },
+  );
+  assert.deepEqual(
+    parseMove({ kind: "split", pawnId: "p", to: { row: 3, col: 3 }, ap: { row: 1, col: 1 } }),
+    { kind: "split", pawnId: "p", to: { row: 3, col: 3 }, ap: { row: 1, col: 1 } },
+  );
+  assert.deepEqual(parseMove({ kind: "endTurn" }), { kind: "endTurn" });
 });
 
-test("parseManoeuvre rejects malformed actions", () => {
-  assert.equal(parseManoeuvre(null), null);
-  assert.equal(parseManoeuvre("pawnMove"), null);
-  assert.equal(parseManoeuvre({ kind: "unknown" }), null);
-  assert.equal(parseManoeuvre({ kind: "pawnMove", pawnId: "p", to: { row: 1 } }), null);
-  assert.equal(parseManoeuvre({ kind: "pawnMove", pawnId: "p", to: { row: 1.5, col: 2 } }), null);
-  assert.equal(parseManoeuvre({ kind: "pawnMove", pawnId: "p", to: { row: 99, col: 2 } }), null);
-  assert.equal(parseManoeuvre({ kind: "pawnMove", pawnId: "", to: { row: 1, col: 2 } }), null);
+test("parseMove rejects malformed moves", () => {
+  assert.equal(parseMove(null), null);
+  assert.equal(parseMove("move"), null);
+  assert.equal(parseMove({ kind: "unknown" }), null);
+  assert.equal(parseMove({ kind: "move", pawnId: "p", to: { row: 1 } }), null);
+  assert.equal(parseMove({ kind: "move", pawnId: "p", to: { row: 1.5, col: 2 } }), null);
+  assert.equal(parseMove({ kind: "move", pawnId: "p", to: { row: 33, col: 2 } }), null);
+  assert.equal(parseMove({ kind: "move", pawnId: "", to: { row: 1, col: 2 } }), null);
+  assert.equal(parseMove({ kind: "shift", from: { row: 6, col: 5 }, to: null }), null);
+  assert.equal(parseMove({ kind: "charge", pawnId: "p", ap: { row: -1, col: 0 } }), null);
+  assert.equal(parseMove({ kind: "charge", pawnId: "p", ap: { row: 0.5, col: 0 } }), null);
+  assert.equal(parseMove({ kind: "charge", pawnId: "p" }), null);
   assert.equal(
-    parseManoeuvre({ kind: "tokenActivate", pawnId: "p", tokenId: "t", to: null }),
+    parseMove({ kind: "attack", pawnId: "p", targetPawnId: 7, ap: { row: 1, col: 0 } }),
     null,
   );
-  assert.equal(
-    parseManoeuvre({ kind: "tokenActivate", pawnId: "p", tokenId: "t", targetPawnId: 7 }),
-    null,
-  );
-  assert.equal(parseManoeuvre({ kind: "tokenPlace", tokenId: "t", to: { row: 33, col: 0 } }), null);
-  assert.equal(parseManoeuvre({ kind: "tokenStep", tokenId: "t" }), null);
+  assert.equal(parseMove({ kind: "split", pawnId: "p", to: { row: 3, col: 3 } }), null);
 });
 
 // ── client messages ─────────────────────────────────────────────────────────
@@ -150,9 +148,9 @@ test("parseClientMessage validates joins and wraps actions", () => {
   assert.deepEqual(
     parseClientMessage({
       t: "action",
-      action: { kind: "tokenFlip", tokenId: "t", extra: true },
+      action: { kind: "charge", pawnId: "p", ap: { row: 1, col: 0 }, extra: true },
     }),
-    { t: "action", action: { kind: "tokenFlip", tokenId: "t" } },
+    { t: "action", action: { kind: "charge", pawnId: "p", ap: { row: 1, col: 0 } } },
   );
   assert.deepEqual(parseClientMessage({ t: "undo" }), { t: "undo" });
   assert.deepEqual(parseClientMessage({ t: "reset" }), { t: "reset" });
@@ -185,7 +183,10 @@ test("isGameState accepts the engine's initial state and rejects broken snapshot
   assert.equal(isGameState({ ...base, currentPlayer: "left" }), false);
   assert.equal(isGameState({ ...base, winner: "nobody" }), false);
   assert.equal(isGameState({ ...base, winner: null }), true);
-  assert.equal(isGameState({ ...base, manoeuvresLeft: -1 }), false);
+  assert.equal(isGameState({ ...base, movesLeft: -1 }), false);
+  assert.equal(isGameState({ ...base, shiftsLeft: -1 }), false);
+  assert.equal(isGameState({ ...base, actionsLeft: 0.5 }), false);
+  assert.equal(isGameState({ ...base, movesLeft: 1, shiftsLeft: 1, actionsLeft: 1 }), true);
   assert.equal(isGameState({ ...base, nextPawnNumber: 0 }), false);
   assert.equal(isGameState({ ...base, changedPawnIds: [4] }), false);
   assert.equal(isGameState({ ...base, pawns: [{ ...base.pawns[0]!, charges: Number.NaN }] }), false);
@@ -203,19 +204,15 @@ test("isGameState accepts the engine's initial state and rejects broken snapshot
   assert.equal(isGameState({ ...base, zoneValueOffsets: [1.5] }), false);
   assert.equal(isGameState({ ...base, zoneValueOffsets: "no" }), false);
 
-  const handToken = structuredClone(base.tokens[0]!);
-  assert.equal(handToken.location, "hand");
-  assert.equal(isGameState({ ...base, tokens: [handToken] }), true);
-  handToken.row = 0;
-  assert.equal(isGameState({ ...base, tokens: [handToken] }), false);
-
-  const boardToken = { ...structuredClone(base.tokens[0]!), location: "board", row: -1, col: 2 };
-  assert.equal(isGameState({ ...base, tokens: [boardToken] }), true);
-  boardToken.col = null as never;
-  assert.equal(isGameState({ ...base, tokens: [boardToken] }), false);
-
-  const retiredToken = { ...structuredClone(base.tokens[0]!), type: "movement" };
-  assert.equal(isGameState({ ...base, tokens: [retiredToken] }), false);
+  const validStack = structuredClone(base.apStacks[0]!);
+  assert.equal(isGameState({ ...base, apStacks: [validStack] }), true);
+  assert.equal(isGameState({ ...base, apStacks: [{ ...validStack, count: 0 }] }), false);
+  assert.equal(isGameState({ ...base, apStacks: [{ ...validStack, count: 1.5 }] }), false);
+  assert.equal(isGameState({ ...base, apStacks: [{ ...validStack, count: 1000 }] }), false);
+  assert.equal(isGameState({ ...base, apStacks: [{ ...validStack, owner: "nobody" }] }), false);
+  assert.equal(isGameState({ ...base, apStacks: [{ ...validStack, col: null }] }), false);
+  assert.equal(isGameState({ ...base, apStacks: [{ ...validStack, row: 33 }] }), false);
+  assert.equal(isGameState({ ...base, apStacks: "no" }), false);
 });
 
 test("parseHostMessage validates welcome snapshots", () => {
@@ -258,7 +255,7 @@ test("parseHostMessage validates state effects", () => {
     effect: {
       kind: "action",
       events: [
-        { type: "turnEnded", player: "bottom", reason: "manoeuvresSpent" },
+        { type: "turnEnded", player: "bottom", reason: "allUsed" },
         { type: "turnStarted", player: "top" },
       ],
       combat: null,
@@ -271,7 +268,7 @@ test("parseHostMessage validates state effects", () => {
     effect: {
       kind: "action",
       events: [
-        { type: "turnEnded", player: "bottom", reason: "manoeuvresSpent" },
+        { type: "turnEnded", player: "bottom", reason: "allUsed" },
         { type: "turnStarted", player: "top" },
       ],
       combat: null,
@@ -363,7 +360,7 @@ test("parseHostMessage validates state effects", () => {
       id: "a",
       owner: "bottom",
       chargesBefore: 2,
-      empowerBonus: 0,
+      powerBonus: 0,
       power: 2,
       chargesAfter: null,
       destroyed: true,
@@ -372,7 +369,7 @@ test("parseHostMessage validates state effects", () => {
       id: "d",
       owner: "top",
       chargesBefore: 2,
-      empowerBonus: 2,
+      powerBonus: 0,
       power: 4,
       chargesAfter: 0,
       destroyed: true,

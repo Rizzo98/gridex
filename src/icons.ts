@@ -1,5 +1,3 @@
-import type { TokenType } from "./types.ts";
-
 function stroke(inner: string): string {
   return `<svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false">${inner}</svg>`;
 }
@@ -24,16 +22,13 @@ export const ICONS = {
   close: stroke('<path d="M18 6 6 18"/><path d="m6 6 12 12"/>'),
 } as const;
 
-export const TOKEN_ICONS: Record<TokenType, string> = {
+export const ACTION_ICONS = {
   charge:
     '<svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2" fill="currentColor" stroke="none"/></svg>',
-  empower: stroke(
-    '<path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><line x1="12" y1="8" x2="12" y2="16"/><line x1="8" y1="12" x2="16" y2="12"/>',
-  ),
   attack: stroke(
     '<path d="M14.5 17.5 3 6V3h3l11.5 11.5"/><path d="m13 19 6-6"/><path d="m16 16 4 4"/><path d="m19 21 2-2"/>',
   ),
   split: stroke(
     '<rect x="3" y="8" width="8" height="8" rx="2"/><rect x="14" y="3" width="7" height="7" rx="1.8"/><rect x="14" y="14" width="7" height="7" rx="1.8"/><path d="M11 12h3"/>',
   ),
-};
+} as const;

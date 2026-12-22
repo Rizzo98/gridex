@@ -669,12 +669,6 @@
       { row: 0, col: 2, charges: 2 },
       { row: 0, col: 3, charges: 2 },
       { row: 0, col: 4, charges: 2 }
-    ],
-    hand: [
-      "charge",
-      "attack",
-      "split",
-      "empower"
     ]
   };
   var BOTTOM_PLAYER = {
@@ -690,12 +684,6 @@
       { row: 5, col: 2, charges: 2 },
       { row: 5, col: 3, charges: 2 },
       { row: 5, col: 4, charges: 2 }
-    ],
-    hand: [
-      "charge",
-      "attack",
-      "split",
-      "empower"
     ]
   };
   var CONFIG = {
@@ -706,42 +694,35 @@
       top: TOP_PLAYER,
       bottom: BOTTOM_PLAYER
     },
-    tokens: {
-      charge: {
-        name: "Charge",
-        passive: false,
-        description: "Activate with a pawn in line with the token. That pawn gains 2 charges, up to the 6-charge maximum; a pawn already at 6 charges cannot be charged. The token is consumed."
-      },
-      empower: {
-        name: "Empower",
-        passive: true,
-        description: "Passive. Own pawns in line with the token on its shared board line show a highlighted charge number and add 2 power whenever they fight. Never consumed."
-      },
-      attack: {
-        name: "Attack",
-        passive: false,
-        description: "Activate with a pawn in line with the token. That pawn attacks an adjacent enemy pawn and both pawns deal damage equal to their own power to the rival pawn. The token is consumed."
-      },
-      split: {
-        name: "Split",
-        passive: false,
-        description: "Activate with a pawn in line with the token. The pawn splits into two along the board line it shares with the token; the original keeps the larger half. The token is consumed."
-      }
-    },
     rules: {
-      manoeuvresPerTurn: 2,
-      chargeTokenGain: 2,
-      // Hard d6 cap on a pawn's own charges. Charge gains clamp to it and a
-      // maxed pawn cannot activate a Charge token. Empower still adds +2 power
-      // in combat, so a maxed empowered pawn fights with power 8.
+      // ── Turn structure ──────────────────────────────────────────────────────
+      movesPerTurn: 1,
+      // free queen-like pawn move
+      shiftsPerTurn: 1,
+      // free one-cell AP stack shift
+      actionsPerTurn: 1,
+      // one paid Charge, Attack or Split
+      // ── Action points ───────────────────────────────────────────────────────
+      // New AP spawned at the start of the owner's turn, split as evenly as
+      // possible across the row and column tracks (row gets any odd extra).
+      apSpawnPerTurn: 2,
+      // Hard cap on one track cell; shifts that would exceed it are illegal.
+      apStackCap: 3,
+      // AP cost / minimum spend per action. Charge and Attack spend N >= cost;
+      // Split has a fixed cost.
+      actionCosts: {
+        charge: 1,
+        attack: 1,
+        split: 2
+      },
+      // Charge: each AP spent adds this many charges (still capped below).
+      chargeGainPerAp: 1,
+      // Attack: the attacker adds this much power per AP spent beyond the first.
+      // With 1 the bonus is +(N - 1) power; with 2 it is +2 * (N - 1).
+      attackBonusPerAp: 1,
+      // Hard d6 cap on a pawn's own charges. Charge gains clamp to it.
       maxPawnCharges: 6,
-      empowerBonus: 2,
-      splitMinCharges: 2,
-      // A split token spawns the new pawn along the board line it lines up with:
-      //   ACTION_ROW token    -> pawn's column
-      //   ACTION_COLUMN token -> pawn's row
-      // "action-cell" is kept as an alternate rule that reverses the two axes.
-      splitTokenAxis: "aligned"
+      splitMinCharges: 2
     },
     zones: {
       // Zones are 2x2 subgrids of the 6x6 board, laid out 3x3.
@@ -776,7 +757,6 @@
       highlight: "#ffd84d",
       highlightInk: "#241c04",
       changedCharge: "#fff07c",
-      empoweredCharge: "#a6ffdf",
       danger: "#ff7a7a",
       overlay: "rgba(4, 8, 16, 0.78)",
       shadow: "rgba(0, 0, 0, 0.45)"
@@ -787,14 +767,17 @@
       toastMs: 2e3,
       combatToastMs: 3400,
       historyLimit: 40,
-      maxBoardPx: 460,
+      maxBoardPx: 520,
       scoringStartDelayMs: 260,
       scoringZoneDelayMs: 80,
       scoringCircleDelayMs: 150,
       scoringZoneHoldMs: 280,
       scoringValueChangeMs: 460,
       scoringFinishDelayMs: 380,
-      killBonusPopMs: 620
+      killBonusPopMs: 620,
+      apShiftSlideMs: 360,
+      apExpireFadeMs: 420,
+      apSpawnPopMs: 380
     }
   };
   function otherPlayer(player) {
@@ -807,39 +790,19 @@
     moveDelayMs: 550,
     temperature: 0,
     weights: {
-      "charge": 127.2888777747878,
-      "pawn": 367.21781352940616,
-      "advancement": 12.385061662722013,
-      "centerColumn": 3.296382961933229,
-      "score": 493.8598210204262,
-      "zoneControl": 186.87487808946534,
-      "zoneCharge": 25,
-      "empowerPower": 29.265046464986497,
-      "tokenInHand": {
-        "charge": 9.51713797248536,
-        "attack": 119.07880006796232,
-        "split": 46.99622243370254,
-        "empower": 24.743805490509654
-      },
-      "tokenActive": {
-        "charge": 88.43386904582574,
-        "attack": 35.31939852273535,
-        "split": 120.31600380327085,
-        "empower": 9.418040809444182
-      },
-      "tokenConsumed": {
-        "charge": 37.01369370588679,
-        "attack": 1.4156792328113124,
-        "split": 17.913897462978365,
-        "empower": 2.53846083272104
-      },
-      "tokenAligned": 1.009102862964903
+      charge: 127.2888777747878,
+      pawn: 367.21781352940616,
+      advancement: 12.385061662722013,
+      centerColumn: 3.296382961933229,
+      score: 493.8598210204262,
+      zoneControl: 186.87487808946534,
+      zoneCharge: 25,
+      ap: 55
     }
   };
 
   // src/types.ts
   var PLAYER_IDS = ["top", "bottom"];
-  var TOKEN_TYPES = ["charge", "empower", "attack", "split"];
 
   // src/engine.ts
   function coordKey(coord) {
@@ -856,60 +819,127 @@
     const colDistance = Math.abs(a.col - b.col);
     return Math.max(rowDistance, colDistance) === 1;
   }
-  function getActionZone(row, col, size) {
-    if (row === -1 && Number.isInteger(col) && col >= 0 && col < size) return "up";
-    if (row === size && Number.isInteger(col) && col >= 0 && col < size) return "bottom";
-    if (col === -1 && Number.isInteger(row) && row >= 0 && row < size) return "left";
-    if (col === size && Number.isInteger(row) && row >= 0 && row < size) return "right";
-    return null;
-  }
-  function getZoneOwner(zone) {
-    return zone === "up" || zone === "left" ? "top" : "bottom";
-  }
-  function getZoneKind(zone) {
-    return zone === "up" || zone === "bottom" ? "row" : "col";
-  }
-  function getAlignedLineAxis(zone) {
-    return getZoneKind(zone) === "row" ? "col" : "row";
-  }
-  function zonesForPlayer(player) {
-    return player === "top" ? ["up", "left"] : ["bottom", "right"];
-  }
-  function actionCellsForZone(zone, size) {
+  function getApTrackCells(player, axis, config) {
+    const size = config.boardSize;
     const cells = [];
-    for (let index = 0; index < size; index += 1) {
-      if (zone === "up") cells.push({ row: -1, col: index });
-      else if (zone === "bottom") cells.push({ row: size, col: index });
-      else if (zone === "left") cells.push({ row: index, col: -1 });
-      else cells.push({ row: index, col: size });
+    if (player === "top") {
+      if (axis === "row") {
+        for (let col = 0; col < size; col += 1) cells.push({ row: -1, col });
+      } else {
+        for (let row = 0; row < size; row += 1) cells.push({ row, col: -1 });
+      }
+    } else if (axis === "row") {
+      for (let col = size - 1; col >= 0; col -= 1) cells.push({ row: size, col });
+    } else {
+      for (let row = size - 1; row >= 0; row -= 1) cells.push({ row, col: size });
     }
     return cells;
   }
-  function getActionCellsFor(player, config) {
-    return zonesForPlayer(player).flatMap((zone) => actionCellsForZone(zone, config.boardSize));
+  function getApTracks(player, config) {
+    return {
+      row: getApTrackCells(player, "row", config),
+      col: getApTrackCells(player, "col", config)
+    };
   }
-  function isOwnedActionCell(coord, owner, config) {
-    const zone = getActionZone(coord.row, coord.col, config.boardSize);
-    return zone !== null && getZoneOwner(zone) === owner;
+  function getTrackPosition(coord, config) {
+    const size = config.boardSize;
+    const inRange = (value) => Number.isInteger(value) && value >= 0 && value < size;
+    if (coord.row === -1 && inRange(coord.col)) {
+      return { owner: "top", axis: "row", index: coord.col };
+    }
+    if (coord.col === -1 && inRange(coord.row)) {
+      return { owner: "top", axis: "col", index: coord.row };
+    }
+    if (coord.row === size && inRange(coord.col)) {
+      return { owner: "bottom", axis: "row", index: size - 1 - coord.col };
+    }
+    if (coord.col === size && inRange(coord.row)) {
+      return { owner: "bottom", axis: "col", index: size - 1 - coord.row };
+    }
+    return null;
   }
-  function getTokenZone(token, config) {
-    if (token.location !== "board" || token.row === null || token.col === null) return null;
-    return getActionZone(token.row, token.col, config.boardSize);
+  function getApCellForPawn(pawn, axis, config) {
+    const size = config.boardSize;
+    if (axis === "row") {
+      return { row: pawn.owner === "top" ? -1 : size, col: pawn.col };
+    }
+    return { row: pawn.row, col: pawn.owner === "top" ? -1 : size };
   }
-  function getEffectAxis(token, config, mode2) {
-    const zone = getTokenZone(token, config);
-    if (zone === null) return null;
-    return mode2 === "action-cell" ? getZoneKind(zone) : getAlignedLineAxis(zone);
+  function getApStackAt(state, coord) {
+    return state.apStacks.find((stack) => stack.row === coord.row && stack.col === coord.col);
   }
-  function getAdjacentCells(coord, axis, size) {
-    const deltas = axis === "row" ? [
-      { row: coord.row, col: coord.col - 1 },
-      { row: coord.row, col: coord.col + 1 }
-    ] : [
-      { row: coord.row - 1, col: coord.col },
-      { row: coord.row + 1, col: coord.col }
-    ];
-    return deltas.filter((cell) => isInsideBoard(cell, size));
+  function getApCountAt(state, coord) {
+    return getApStackAt(state, coord)?.count ?? 0;
+  }
+  function getPawnApAccess(state, pawn, config) {
+    const rowCell = getApCellForPawn(pawn, "row", config);
+    const colCell = getApCellForPawn(pawn, "col", config);
+    const rowPosition = getTrackPosition(rowCell, config);
+    const colPosition = getTrackPosition(colCell, config);
+    return {
+      rowCell,
+      colCell,
+      rowCount: getApCountAt(state, rowCell),
+      colCount: getApCountAt(state, colCell),
+      rowIndex: rowPosition?.index ?? 0,
+      colIndex: colPosition?.index ?? 0
+    };
+  }
+  function distributeAp(closestCount, otherCount, total) {
+    if (!Number.isInteger(total) || total < 0) return null;
+    if (closestCount + otherCount < total) return null;
+    const fromClosest = Math.min(closestCount, total);
+    return { closest: fromClosest, other: total - fromClosest };
+  }
+  function getDefaultApSpend(state, pawn, total, config) {
+    const access = getPawnApAccess(state, pawn, config);
+    if (access.rowCount + access.colCount < total) return null;
+    const rowFirst = access.rowIndex >= access.colIndex;
+    const closestCount = rowFirst ? access.rowCount : access.colCount;
+    const otherCount = rowFirst ? access.colCount : access.rowCount;
+    const split = distributeAp(closestCount, otherCount, total);
+    if (!split) return null;
+    return rowFirst ? { row: split.closest, col: split.other } : { row: split.other, col: split.closest };
+  }
+  function advanceAndSpawnAp(state, player, config) {
+    const cap = Math.max(1, Math.floor(config.rules.apStackCap));
+    const spawnTotal = Math.max(0, Math.floor(config.rules.apSpawnPerTurn));
+    const spawnByAxis = {
+      row: Math.ceil(spawnTotal / 2),
+      col: Math.floor(spawnTotal / 2)
+    };
+    const tracks = getApTracks(player, config);
+    const kept = state.apStacks.filter((stack) => stack.owner !== player).map((stack) => ({ ...stack }));
+    for (const axis of ["row", "col"]) {
+      const cells = tracks[axis];
+      const length = cells.length;
+      const counts = new Array(length).fill(0);
+      for (const stack of state.apStacks) {
+        if (stack.owner !== player) continue;
+        const position = getTrackPosition(stack, config);
+        if (!position || position.axis !== axis) continue;
+        const nextIndex = position.index + 1;
+        if (nextIndex >= length) continue;
+        counts[nextIndex] = Math.min(cap, (counts[nextIndex] ?? 0) + stack.count);
+      }
+      const first = cells[0];
+      if (first && spawnByAxis[axis] > 0) {
+        counts[0] = Math.min(cap, (counts[0] ?? 0) + spawnByAxis[axis]);
+      }
+      for (let index = 0; index < length; index += 1) {
+        const count = counts[index] ?? 0;
+        const cell = cells[index];
+        if (count > 0 && cell) kept.push({ owner: player, row: cell.row, col: cell.col, count });
+      }
+    }
+    const order = (stack) => {
+      const position = getTrackPosition(stack, config);
+      const ownerOrder = stack.owner === "top" ? 0 : 1;
+      const axisOrder = position?.axis === "row" ? 0 : 1;
+      return ownerOrder * 100 + axisOrder * 10 + (position?.index ?? 0);
+    };
+    kept.sort((a, b) => order(a) - order(b));
+    state.apStacks = kept;
   }
   function getZoneGridSize(config) {
     const zoneSize = Math.max(1, Math.floor(config.zones.size));
@@ -970,40 +1000,11 @@
   function findPawn(state, pawnId) {
     return state.pawns.find((pawn) => pawn.id === pawnId);
   }
-  function findToken(state, tokenId) {
-    return state.tokens.find((token) => token.id === tokenId);
-  }
   function getPawnAt(state, row, col) {
     return state.pawns.find((pawn) => pawn.row === row && pawn.col === col);
   }
-  function getTokenAt(state, row, col) {
-    return state.tokens.find(
-      (token) => token.location === "board" && token.row === row && token.col === col
-    );
-  }
   function isFreeBoardCell(state, coord, size) {
     return isInsideBoard(coord, size) && getPawnAt(state, coord.row, coord.col) === void 0;
-  }
-  function isFreeActionCell(state, coord, size) {
-    return getActionZone(coord.row, coord.col, size) !== null && getTokenAt(state, coord.row, coord.col) === void 0;
-  }
-  function isTokenAlignedWithPawn(token, pawn, config) {
-    const zone = getTokenZone(token, config);
-    if (zone === null) return false;
-    return getZoneKind(zone) === "row" ? pawn.col === token.col : pawn.row === token.row;
-  }
-  function getAlignedTokensForPawn(state, pawnId, config) {
-    const pawn = findPawn(state, pawnId);
-    if (!pawn) return [];
-    return state.tokens.filter(
-      (token) => token.location === "board" && token.owner === pawn.owner && isTokenAlignedWithPawn(token, pawn, config)
-    );
-  }
-  function getChargeGain(pawn, config) {
-    const gain = Math.max(0, config.rules.chargeTokenGain);
-    const ceiling = Math.max(config.rules.maxPawnCharges, pawn.charges);
-    const after = Math.min(pawn.charges + gain, ceiling);
-    return Math.max(0, after - pawn.charges);
   }
   function getRegularMoveTargets(state, pawnId, config) {
     const pawn = findPawn(state, pawnId);
@@ -1032,122 +1033,110 @@
     }
     return cells;
   }
-  function getPlacementCells(state, tokenId, config) {
-    const token = findToken(state, tokenId);
-    if (!token || token.location !== "hand") return [];
-    return getActionCellsFor(token.owner, config).filter(
-      (cell) => isFreeActionCell(state, cell, config.boardSize)
-    );
+  function getAdjacentCells(coord, size) {
+    const cells = [];
+    for (let dRow = -1; dRow <= 1; dRow += 1) {
+      for (let dCol = -1; dCol <= 1; dCol += 1) {
+        if (dRow === 0 && dCol === 0) continue;
+        const cell = { row: coord.row + dRow, col: coord.col + dCol };
+        if (isInsideBoard(cell, size)) cells.push(cell);
+      }
+    }
+    return cells;
   }
-  function getTokenStepTargets(state, tokenId, config) {
-    const token = findToken(state, tokenId);
-    const zone = token ? getTokenZone(token, config) : null;
-    if (!token || zone === null || token.row === null || token.col === null) return [];
-    const candidates = getZoneKind(zone) === "row" ? [
-      { row: token.row, col: token.col - 1 },
-      { row: token.row, col: token.col + 1 }
-    ] : [
-      { row: token.row - 1, col: token.col },
-      { row: token.row + 1, col: token.col }
-    ];
-    return candidates.filter((cell) => {
-      const destinationZone = getActionZone(cell.row, cell.col, config.boardSize);
-      return destinationZone === zone && isFreeActionCell(state, cell, config.boardSize);
-    });
-  }
-  function getSwapTargets(state, tokenId) {
-    const token = findToken(state, tokenId);
-    if (!token || token.location !== "board") return [];
-    return state.tokens.filter(
-      (other) => other.location === "board" && other.owner === token.owner && other.id !== token.id
-    ).map((other) => other.id);
-  }
-  function getEmpowerBonus(state, pawn, config) {
-    const count = state.tokens.filter(
-      (token) => token.location === "board" && token.owner === pawn.owner && token.type === "empower" && isTokenAlignedWithPawn(token, pawn, config)
-    ).length;
-    return count * config.rules.empowerBonus;
-  }
-  function getAdjacentEnemies(state, pawn) {
+  function getAdjacentEnemies(state, pawnId) {
+    const pawn = findPawn(state, pawnId);
+    if (!pawn) return [];
     return state.pawns.filter(
       (other) => other.owner !== pawn.owner && isAdjacent(pawn, other)
     );
   }
-  function getActivationTargets(state, pawnId, tokenId, config) {
+  function getSplitTargets(state, pawnId, config) {
     const pawn = findPawn(state, pawnId);
-    const token = findToken(state, tokenId);
-    if (!pawn || !token) return null;
-    if (token.location !== "board" || token.owner !== pawn.owner) return null;
-    if (token.consumed || token.type === "empower") return null;
-    if (!isTokenAlignedWithPawn(token, pawn, config)) return null;
-    if (token.type === "charge") {
-      return { effect: "charge", tokenId: token.id, axis: null, cells: [], targetPawnIds: [] };
-    }
-    if (token.type === "attack") {
-      return {
-        effect: "attack",
-        tokenId: token.id,
-        axis: null,
-        cells: [],
-        targetPawnIds: getAdjacentEnemies(state, pawn).map((enemy) => enemy.id)
-      };
-    }
-    const axis = getEffectAxis(token, config, config.rules.splitTokenAxis);
-    if (axis === null) return null;
-    const cells = pawn.charges >= config.rules.splitMinCharges ? getAdjacentCells(pawn, axis, config.boardSize).filter(
+    if (!pawn || pawn.charges < config.rules.splitMinCharges) return [];
+    return getAdjacentCells(pawn, config.boardSize).filter(
       (cell) => isFreeBoardCell(state, cell, config.boardSize)
-    ) : [];
-    return { effect: "split", tokenId: token.id, axis, cells, targetPawnIds: [] };
-  }
-  function hasAnyLegalAction(state, player, config) {
-    if (state.winner !== null) return false;
-    const ownPawns = state.pawns.filter((pawn) => pawn.owner === player);
-    if (ownPawns.length === 0) return false;
-    if (state.tokens.some((token) => token.owner === player && token.location === "hand") && getActionCellsFor(player, config).some((cell) => isFreeActionCell(state, cell, config.boardSize))) {
-      return true;
-    }
-    const placedOwn = state.tokens.filter(
-      (token) => token.owner === player && token.location === "board"
     );
-    if (placedOwn.length >= 2) return true;
-    for (const token of placedOwn) {
-      if (token.type !== "empower" && token.consumed) return true;
-      if (getTokenStepTargets(state, token.id, config).length > 0) return true;
+  }
+  function getChargeGainForAp(pawn, totalAp, config) {
+    const ap = Number.isFinite(totalAp) ? Math.max(0, Math.floor(totalAp)) : 0;
+    const gain = ap * Math.max(0, config.rules.chargeGainPerAp);
+    const ceiling = Math.max(config.rules.maxPawnCharges, pawn.charges);
+    const after = Math.min(pawn.charges + gain, ceiling);
+    return Math.max(0, after - pawn.charges);
+  }
+  function getAttackBonus(totalAp, config) {
+    if (!Number.isFinite(totalAp)) return 0;
+    const extraAp = Math.max(0, Math.floor(totalAp) - 1);
+    return extraAp * Math.max(0, config.rules.attackBonusPerAp);
+  }
+  function previewAttack(state, pawnId, targetPawnId, totalAp, config) {
+    const attacker = findPawn(state, pawnId);
+    const defender = findPawn(state, targetPawnId);
+    if (!attacker || !defender) return null;
+    if (attacker.owner === defender.owner) return null;
+    if (!isAdjacent(attacker, defender)) return null;
+    const powerBonus = getAttackBonus(totalAp, config);
+    const attackerPower = attacker.charges + powerBonus;
+    const defenderPower = defender.charges;
+    const damageToAttacker = defenderPower;
+    const damageToDefender = attackerPower;
+    const attackerHurt = damageToAttacker > 0;
+    const defenderHurt = damageToDefender > 0;
+    const attackerDestroyed = attackerHurt && attacker.charges - damageToAttacker <= 0;
+    const defenderDestroyed = defenderHurt && defender.charges - damageToDefender <= 0;
+    return {
+      powerBonus,
+      attackerPower,
+      defenderPower,
+      damageToAttacker,
+      damageToDefender,
+      attackerChargesAfter: attackerDestroyed ? null : Math.max(0, attacker.charges - damageToAttacker),
+      defenderChargesAfter: defenderDestroyed ? null : Math.max(0, defender.charges - damageToDefender),
+      attackerDestroyed,
+      defenderDestroyed
+    };
+  }
+  function getShiftTargets(state, from, config) {
+    const position = getTrackPosition(from, config);
+    const stack = getApStackAt(state, from);
+    if (!position || !stack) return { legal: [], blocked: [] };
+    const cells = getApTrackCells(position.owner, position.axis, config);
+    const cap = Math.max(1, Math.floor(config.rules.apStackCap));
+    const legal = [];
+    const blocked = [];
+    for (const delta of [-1, 1]) {
+      const index = position.index + delta;
+      const cell = cells[index];
+      if (!cell) continue;
+      const count = getApCountAt(state, cell);
+      if (count + stack.count > cap) blocked.push(cell);
+      else legal.push(cell);
     }
-    for (const pawn of ownPawns) {
-      if (getRegularMoveTargets(state, pawn.id, config).length > 0) return true;
-      for (const token of getAlignedTokensForPawn(state, pawn.id, config)) {
-        const preview = getActivationTargets(state, pawn.id, token.id, config);
-        if (!preview) continue;
-        if (preview.effect === "charge") {
-          if (getChargeGain(pawn, config) > 0) return true;
-          continue;
-        }
-        if (preview.effect === "attack" && preview.targetPawnIds.length > 0) return true;
-        if (preview.effect === "split" && preview.cells.length > 0) {
-          return true;
-        }
-      }
-    }
-    return false;
+    return { legal, blocked };
+  }
+  function resetTurnBudget(state, config) {
+    state.movesLeft = Math.max(0, Math.floor(config.rules.movesPerTurn));
+    state.shiftsLeft = Math.max(0, Math.floor(config.rules.shiftsPerTurn));
+    state.actionsLeft = Math.max(0, Math.floor(config.rules.actionsPerTurn));
   }
   function createInitialState(config) {
     const state = {
       pawns: [],
-      tokens: [],
+      apStacks: [],
       currentPlayer: config.startingPlayer,
-      manoeuvresLeft: config.rules.manoeuvresPerTurn,
+      movesLeft: 0,
+      shiftsLeft: 0,
+      actionsLeft: 0,
       winner: null,
       changedPawnIds: [],
       nextPawnNumber: 1,
-      nextTokenNumber: 1,
       scores: { top: 0, bottom: 0 },
       round: 1,
       zoneBonuses: new Array(getZoneCount(config)).fill(0),
       zoneValueOffsets: new Array(getZoneCount(config)).fill(0)
     };
     let pawnCounter = 0;
-    let tokenCounter = 0;
     for (const player of PLAYER_IDS) {
       const playerConfig = config.players[player];
       for (const spec of playerConfig.pawns) {
@@ -1160,33 +1149,23 @@
           charges: Math.min(spec.charges, config.rules.maxPawnCharges)
         });
       }
-      for (const type of playerConfig.hand) {
-        tokenCounter += 1;
-        state.tokens.push({
-          id: `token-${player}-${tokenCounter}`,
-          type,
-          owner: player,
-          location: "hand",
-          row: null,
-          col: null,
-          consumed: false
-        });
-      }
     }
     state.nextPawnNumber = pawnCounter + 1;
-    state.nextTokenNumber = tokenCounter + 1;
+    resetTurnBudget(state, config);
+    advanceAndSpawnAp(state, state.currentPlayer, config);
     return state;
   }
   function cloneGameState(state) {
     return {
       pawns: state.pawns.map((pawn) => ({ ...pawn })),
-      tokens: state.tokens.map((token) => ({ ...token })),
+      apStacks: state.apStacks.map((stack) => ({ ...stack })),
       currentPlayer: state.currentPlayer,
-      manoeuvresLeft: state.manoeuvresLeft,
+      movesLeft: state.movesLeft,
+      shiftsLeft: state.shiftsLeft,
+      actionsLeft: state.actionsLeft,
       winner: state.winner,
       changedPawnIds: state.changedPawnIds.slice(),
       nextPawnNumber: state.nextPawnNumber,
-      nextTokenNumber: state.nextTokenNumber,
       scores: { top: state.scores.top, bottom: state.scores.bottom },
       round: state.round,
       zoneBonuses: state.zoneBonuses.slice(),
@@ -1196,21 +1175,39 @@
   function fail(error) {
     return { ok: false, error };
   }
-  function validateAction(state, action, config) {
+  function validateApSpend(state, pawn, ap, config, options) {
+    if (!Number.isInteger(ap.row) || !Number.isInteger(ap.col) || ap.row < 0 || ap.col < 0) {
+      return "AP amounts must be non-negative whole numbers.";
+    }
+    const access = getPawnApAccess(state, pawn, config);
+    if (ap.row > access.rowCount) return "Not enough AP in that row track cell.";
+    if (ap.col > access.colCount) return "Not enough AP in that column track cell.";
+    const total = ap.row + ap.col;
+    if (options.exact !== void 0) {
+      if (total !== options.exact) {
+        return `That action costs exactly ${options.exact} AP.`;
+      }
+    } else if (options.min !== void 0 && total < options.min) {
+      return `That action needs at least ${options.min} AP.`;
+    }
+    if (total <= 0) return "That action needs at least 1 AP.";
+    return null;
+  }
+  function validateMove(state, move, config) {
     if (state.winner !== null) return fail("The game is already over.");
-    if (state.manoeuvresLeft <= 0) return fail("No manoeuvres left this turn.");
     const current = state.currentPlayer;
     const size = config.boardSize;
-    switch (action.kind) {
-      case "pawnMove": {
-        const pawn = findPawn(state, action.pawnId);
+    switch (move.kind) {
+      case "move": {
+        if (state.movesLeft <= 0) return fail("You already moved a pawn this turn.");
+        const pawn = findPawn(state, move.pawnId);
         if (!pawn) return fail("Pawn not found.");
         if (pawn.owner !== current) return fail("That pawn belongs to the other player.");
-        if (!isInsideBoard(action.to, size)) return fail("Choose a board cell.");
-        if (getPawnAt(state, action.to.row, action.to.col)) return fail("That cell is occupied.");
-        if (!getRegularMoveTargets(state, pawn.id, config).some((cell) => isSameCoord(cell, action.to))) {
-          const rowDistance = Math.abs(pawn.row - action.to.row);
-          const colDistance = Math.abs(pawn.col - action.to.col);
+        if (!isInsideBoard(move.to, size)) return fail("Choose a board cell.");
+        if (getPawnAt(state, move.to.row, move.to.col)) return fail("That cell is occupied.");
+        if (!getRegularMoveTargets(state, pawn.id, config).some((cell) => isSameCoord(cell, move.to))) {
+          const rowDistance = Math.abs(pawn.row - move.to.row);
+          const colDistance = Math.abs(pawn.col - move.to.col);
           if (rowDistance !== 0 && colDistance !== 0 && rowDistance !== colDistance) {
             return fail("A pawn can only move along a row, column or diagonal.");
           }
@@ -1218,117 +1215,83 @@
         }
         return { ok: true };
       }
-      case "tokenActivate": {
-        const pawn = findPawn(state, action.pawnId);
+      case "shift": {
+        if (state.shiftsLeft <= 0) return fail("You already shifted an AP stack this turn.");
+        const fromPosition = getTrackPosition(move.from, config);
+        if (!fromPosition) return fail("Choose a stack on an AP track.");
+        if (fromPosition.owner !== current) return fail("That AP stack belongs to the other player.");
+        const stack = getApStackAt(state, move.from);
+        if (!stack) return fail("There is no AP stack there.");
+        const toPosition = getTrackPosition(move.to, config);
+        if (!toPosition) return fail("A stack must stay on its AP track.");
+        if (toPosition.owner !== fromPosition.owner || toPosition.axis !== fromPosition.axis) {
+          return fail("A stack can only move along its own AP track.");
+        }
+        if (Math.abs(toPosition.index - fromPosition.index) !== 1) {
+          return fail("Shift a stack one cell along its track.");
+        }
+        const cap = Math.max(1, Math.floor(config.rules.apStackCap));
+        const destinationCount = getApCountAt(state, move.to);
+        if (destinationCount + stack.count > cap) {
+          return fail(`A cell can hold at most ${cap} AP.`);
+        }
+        return { ok: true };
+      }
+      case "charge": {
+        if (state.actionsLeft <= 0) return fail("You already used your action this turn.");
+        const pawn = findPawn(state, move.pawnId);
         if (!pawn) return fail("Pawn not found.");
         if (pawn.owner !== current) return fail("That pawn belongs to the other player.");
-        const token = findToken(state, action.tokenId);
-        if (!token) return fail("Token not found.");
-        if (token.owner !== current) return fail("That token belongs to the other player.");
-        if (token.location !== "board") return fail("That token is still in your hand.");
-        if (token.type === "empower") {
-          return fail("Empower tokens are passive and cannot be activated.");
+        if (pawn.charges >= config.rules.maxPawnCharges) {
+          return fail(`This pawn already has the maximum ${config.rules.maxPawnCharges} charges.`);
         }
-        if (token.consumed) return fail("That token is consumed. Flip it first.");
-        if (!isTokenAlignedWithPawn(token, pawn, config)) {
-          return fail("A token can only be activated by a pawn in line with it.");
-        }
-        const preview = getActivationTargets(state, pawn.id, token.id, config);
-        if (!preview) return fail("That token cannot be activated by this pawn.");
-        if (preview.effect === "charge") {
-          if (getChargeGain(pawn, config) <= 0) {
-            return fail(
-              `This pawn already has the maximum ${config.rules.maxPawnCharges} charges.`
-            );
-          }
-          return { ok: true };
-        }
-        if (preview.effect === "split") {
-          if (pawn.charges < config.rules.splitMinCharges) {
-            return fail(
-              `A pawn needs at least ${config.rules.splitMinCharges} charges to split.`
-            );
-          }
-          if (preview.cells.length === 0) {
-            return fail("There is no free adjacent cell in the split direction.");
-          }
-          const to = action.to;
-          if (!to || !preview.cells.some((cell) => isSameCoord(cell, to))) {
-            return fail("Choose a free adjacent cell in the split direction.");
-          }
-          return { ok: true };
-        }
-        if (preview.effect === "attack") {
-          if (preview.targetPawnIds.length === 0) {
-            return fail("There is no adjacent enemy pawn to attack.");
-          }
-          if (!action.targetPawnId || !preview.targetPawnIds.includes(action.targetPawnId)) {
-            return fail("Choose an adjacent enemy pawn to attack.");
-          }
-          return { ok: true };
-        }
-        return fail("Unknown token effect.");
-      }
-      case "tokenPlace": {
-        const token = findToken(state, action.tokenId);
-        if (!token) return fail("Token not found.");
-        if (token.owner !== current) return fail("That token belongs to the other player.");
-        if (token.location !== "hand") return fail("That token is already on the board.");
-        if (!isOwnedActionCell(action.to, current, config)) {
-          return fail("You can only place tokens in your own action row or column.");
-        }
-        if (!isFreeActionCell(state, action.to, size)) {
-          return fail("That action cell is already occupied.");
+        const spendError = validateApSpend(state, pawn, move.ap, config, {
+          min: config.rules.actionCosts.charge
+        });
+        if (spendError) return fail(spendError);
+        if (getChargeGainForAp(pawn, move.ap.row + move.ap.col, config) <= 0) {
+          return fail("That Charge would not add any charges.");
         }
         return { ok: true };
       }
-      case "tokenStep": {
-        const token = findToken(state, action.tokenId);
-        if (!token) return fail("Token not found.");
-        if (token.owner !== current) return fail("That token belongs to the other player.");
-        const zone = getTokenZone(token, config);
-        if (zone === null) return fail("Place the token on the board before moving it.");
-        const targets = getTokenStepTargets(state, token.id, config);
-        if (targets.some((cell) => isSameCoord(cell, action.to))) return { ok: true };
-        const destinationZone = getActionZone(action.to.row, action.to.col, size);
-        if (destinationZone === null) return fail("A token must stay on its action row or column.");
-        if (destinationZone !== zone) {
-          return fail("A token can only move one cell along its own action row or column.");
-        }
-        if (getTokenAt(state, action.to.row, action.to.col)) {
-          return fail("That action cell is occupied.");
-        }
-        return fail("A token can only move one empty cell along its action line.");
-      }
-      case "tokenFlip": {
-        const token = findToken(state, action.tokenId);
-        if (!token) return fail("Token not found.");
-        if (token.owner !== current) return fail("That token belongs to the other player.");
-        if (token.location !== "board") return fail("That token is still in your hand.");
-        if (token.type === "empower") {
-          return fail("Empower tokens are passive and have no consumed face.");
-        }
-        if (!token.consumed) return fail("That token is already active.");
+      case "attack": {
+        if (state.actionsLeft <= 0) return fail("You already used your action this turn.");
+        const pawn = findPawn(state, move.pawnId);
+        if (!pawn) return fail("Pawn not found.");
+        if (pawn.owner !== current) return fail("That pawn belongs to the other player.");
+        const target = findPawn(state, move.targetPawnId);
+        if (!target) return fail("Target pawn not found.");
+        if (target.owner === current) return fail("You can only attack an enemy pawn.");
+        if (!isAdjacent(pawn, target)) return fail("Choose an adjacent enemy pawn to attack.");
+        const spendError = validateApSpend(state, pawn, move.ap, config, {
+          min: config.rules.actionCosts.attack
+        });
+        if (spendError) return fail(spendError);
         return { ok: true };
       }
-      case "tokenSwap": {
-        const first = findToken(state, action.tokenId);
-        if (!first) return fail("Token not found.");
-        if (first.owner !== current) return fail("That token belongs to the other player.");
-        if (first.location !== "board") return fail("Place the token before inverting it.");
-        if (action.withTokenId === action.tokenId) {
-          return fail("Choose a different token to invert with.");
+      case "split": {
+        if (state.actionsLeft <= 0) return fail("You already used your action this turn.");
+        const pawn = findPawn(state, move.pawnId);
+        if (!pawn) return fail("Pawn not found.");
+        if (pawn.owner !== current) return fail("That pawn belongs to the other player.");
+        if (pawn.charges < config.rules.splitMinCharges) {
+          return fail(`A pawn needs at least ${config.rules.splitMinCharges} charges to split.`);
         }
-        const second = findToken(state, action.withTokenId);
-        if (!second) return fail("Token not found.");
-        if (second.owner !== current) {
-          return fail("You can only invert your own action tokens.");
+        const spendError = validateApSpend(state, pawn, move.ap, config, {
+          exact: config.rules.actionCosts.split
+        });
+        if (spendError) return fail(spendError);
+        if (!isInsideBoard(move.to, size)) return fail("Choose a free adjacent board cell.");
+        if (!isAdjacent(pawn, move.to)) return fail("Choose a free adjacent board cell.");
+        if (getPawnAt(state, move.to.row, move.to.col)) {
+          return fail("Choose a free adjacent board cell.");
         }
-        if (second.location !== "board") return fail("Both tokens must already be on the board.");
         return { ok: true };
       }
+      case "endTurn":
+        return { ok: true };
     }
-    return fail("Unknown manoeuvre.");
+    return fail("Unknown move.");
   }
   function markChanged(state, pawnId) {
     if (!state.changedPawnIds.includes(pawnId)) state.changedPawnIds.push(pawnId);
@@ -1352,13 +1315,11 @@
     const current = state.zoneBonuses[zoneIndex] ?? 0;
     if (current < cap) state.zoneBonuses[zoneIndex] = current + 1;
   }
-  function resolveCombat(state, attacker, defender, config) {
+  function resolveCombat(state, attacker, defender, attackerBonus, config) {
     const attackerBefore = attacker.charges;
     const defenderBefore = defender.charges;
-    const attackerBonus = getEmpowerBonus(state, attacker, config);
-    const defenderBonus = getEmpowerBonus(state, defender, config);
     const attackerPower = attackerBefore + attackerBonus;
-    const defenderPower = defenderBefore + defenderBonus;
+    const defenderPower = defenderBefore;
     const damageToAttacker = defenderPower;
     const damageToDefender = attackerPower;
     const attackerHurt = damageToAttacker > 0;
@@ -1372,7 +1333,7 @@
         id: attacker.id,
         owner: attacker.owner,
         chargesBefore: attackerBefore,
-        empowerBonus: attackerBonus,
+        powerBonus: attackerBonus,
         power: attackerPower,
         chargesAfter: attackerDestroyed ? null : Math.max(0, attacker.charges),
         destroyed: attackerDestroyed
@@ -1381,7 +1342,7 @@
         id: defender.id,
         owner: defender.owner,
         chargesBefore: defenderBefore,
-        empowerBonus: defenderBonus,
+        powerBonus: 0,
         power: defenderPower,
         chargesAfter: defenderDestroyed ? null : Math.max(0, defender.charges),
         destroyed: defenderDestroyed
@@ -1403,91 +1364,84 @@
     }
     return report;
   }
-  function executeAction(next, action, config) {
+  function spendAp(state, pawn, ap, config) {
+    const access = getPawnApAccess(state, pawn, config);
+    const spendFrom = (cell, amount) => {
+      if (amount <= 0) return;
+      const stack = getApStackAt(state, cell);
+      if (!stack) return;
+      stack.count -= amount;
+      if (stack.count <= 0) {
+        state.apStacks = state.apStacks.filter((item) => item !== stack);
+      }
+    };
+    spendFrom(access.rowCell, ap.row);
+    spendFrom(access.colCell, ap.col);
+  }
+  function executeMove(next, move, config) {
     let combat = null;
-    switch (action.kind) {
-      case "pawnMove": {
-        const pawn = findPawn(next, action.pawnId);
+    switch (move.kind) {
+      case "move": {
+        const pawn = findPawn(next, move.pawnId);
         if (!pawn) throw new Error("Validated pawn is missing.");
-        pawn.row = action.to.row;
-        pawn.col = action.to.col;
+        pawn.row = move.to.row;
+        pawn.col = move.to.col;
         break;
       }
-      case "tokenActivate": {
-        const pawn = findPawn(next, action.pawnId);
-        const token = findToken(next, action.tokenId);
-        if (!pawn || !token) throw new Error("Validated pieces are missing.");
-        if (token.type === "charge") {
-          const gain = getChargeGain(pawn, config);
-          if (gain > 0) {
-            pawn.charges += gain;
-            markChanged(next, pawn.id);
-          }
-          token.consumed = true;
-          break;
+      case "shift": {
+        const source = getApStackAt(next, move.from);
+        if (!source) throw new Error("Validated AP stack is missing.");
+        const destination = getApStackAt(next, move.to);
+        if (destination) {
+          destination.count += source.count;
+          next.apStacks = next.apStacks.filter((stack) => stack !== source);
+        } else {
+          source.row = move.to.row;
+          source.col = move.to.col;
         }
-        if (token.type === "split") {
-          const to = action.to;
-          if (!to) throw new Error("Split target missing.");
-          const half = Math.floor(pawn.charges / 2);
-          pawn.charges -= half;
-          const newPawn = {
-            id: `pawn-${pawn.owner}-${next.nextPawnNumber}`,
-            owner: pawn.owner,
-            row: to.row,
-            col: to.col,
-            charges: half
-          };
-          next.nextPawnNumber += 1;
-          next.pawns.push(newPawn);
+        break;
+      }
+      case "charge": {
+        const pawn = findPawn(next, move.pawnId);
+        if (!pawn) throw new Error("Validated pawn is missing.");
+        spendAp(next, pawn, move.ap, config);
+        const gain = getChargeGainForAp(pawn, move.ap.row + move.ap.col, config);
+        if (gain > 0) {
+          pawn.charges += gain;
           markChanged(next, pawn.id);
-          markChanged(next, newPawn.id);
-          token.consumed = true;
-          break;
-        }
-        if (token.type === "attack") {
-          const target = action.targetPawnId ? findPawn(next, action.targetPawnId) : void 0;
-          if (!target) throw new Error("Attack target missing.");
-          combat = resolveCombat(next, pawn, target, config);
-          token.consumed = true;
-          break;
         }
         break;
       }
-      case "tokenPlace": {
-        const token = findToken(next, action.tokenId);
-        if (!token) throw new Error("Validated token is missing.");
-        token.location = "board";
-        token.row = action.to.row;
-        token.col = action.to.col;
-        token.consumed = false;
+      case "attack": {
+        const pawn = findPawn(next, move.pawnId);
+        const target = findPawn(next, move.targetPawnId);
+        if (!pawn || !target) throw new Error("Validated combatants are missing.");
+        spendAp(next, pawn, move.ap, config);
+        const bonus = getAttackBonus(move.ap.row + move.ap.col, config);
+        combat = resolveCombat(next, pawn, target, bonus, config);
         break;
       }
-      case "tokenStep": {
-        const token = findToken(next, action.tokenId);
-        if (!token) throw new Error("Validated token is missing.");
-        token.row = action.to.row;
-        token.col = action.to.col;
+      case "split": {
+        const pawn = findPawn(next, move.pawnId);
+        if (!pawn) throw new Error("Validated pawn is missing.");
+        spendAp(next, pawn, move.ap, config);
+        const half = Math.floor(pawn.charges / 2);
+        pawn.charges -= half;
+        const newPawn = {
+          id: `pawn-${pawn.owner}-${next.nextPawnNumber}`,
+          owner: pawn.owner,
+          row: move.to.row,
+          col: move.to.col,
+          charges: half
+        };
+        next.nextPawnNumber += 1;
+        next.pawns.push(newPawn);
+        markChanged(next, pawn.id);
+        markChanged(next, newPawn.id);
         break;
       }
-      case "tokenFlip": {
-        const token = findToken(next, action.tokenId);
-        if (!token) throw new Error("Validated token is missing.");
-        token.consumed = false;
+      case "endTurn":
         break;
-      }
-      case "tokenSwap": {
-        const first = findToken(next, action.tokenId);
-        const second = findToken(next, action.withTokenId);
-        if (!first || !second) throw new Error("Validated tokens are missing.");
-        const firstRow = first.row;
-        const firstCol = first.col;
-        first.row = second.row;
-        first.col = second.col;
-        second.row = firstRow;
-        second.col = firstCol;
-        break;
-      }
     }
     return { combat };
   }
@@ -1531,6 +1485,9 @@
     }
     return topReached ? "top" : "bottom";
   }
+  function startTurnAp(state, player, config) {
+    advanceAndSpawnAp(state, player, config);
+  }
   function endTurn(state, config, events, reason) {
     const finishedPlayer = state.currentPlayer;
     events.push({ type: "turnEnded", player: finishedPlayer, reason });
@@ -1555,34 +1512,107 @@
       }
     }
     const nextPlayer = otherPlayer(finishedPlayer);
-    if (!hasAnyLegalAction(state, nextPlayer, config)) {
-      state.winner = "draw";
-      events.push({ type: "draw" });
-      return;
-    }
     state.currentPlayer = nextPlayer;
-    state.manoeuvresLeft = config.rules.manoeuvresPerTurn;
+    resetTurnBudget(state, config);
+    startTurnAp(state, nextPlayer, config);
     events.push({ type: "turnStarted", player: nextPlayer });
   }
-  function applyAction(state, action, config) {
-    const validation = validateAction(state, action, config);
+  function getLegalMoves(state, config) {
+    if (state.winner !== null) return [];
+    const player = state.currentPlayer;
+    const ownPawns = state.pawns.filter((pawn) => pawn.owner === player);
+    const moves = [];
+    if (state.movesLeft > 0) {
+      for (const pawn of ownPawns) {
+        for (const to of getRegularMoveTargets(state, pawn.id, config)) {
+          moves.push({ kind: "move", pawnId: pawn.id, to });
+        }
+      }
+    }
+    if (state.shiftsLeft > 0) {
+      for (const stack of state.apStacks) {
+        if (stack.owner !== player) continue;
+        const from = { row: stack.row, col: stack.col };
+        const targets = getShiftTargets(state, from, config);
+        for (const to of targets.legal) {
+          moves.push({ kind: "shift", from, to });
+        }
+      }
+    }
+    if (state.actionsLeft > 0) {
+      const cap = Math.max(1, Math.floor(config.rules.apStackCap));
+      for (const pawn of ownPawns) {
+        const access = getPawnApAccess(state, pawn, config);
+        const rowMax = Math.min(access.rowCount, cap);
+        const colMax = Math.min(access.colCount, cap);
+        if (rowMax + colMax <= 0) continue;
+        if (pawn.charges < config.rules.maxPawnCharges) {
+          for (let row = 0; row <= rowMax; row += 1) {
+            for (let col = 0; col <= colMax; col += 1) {
+              const total = row + col;
+              if (total < config.rules.actionCosts.charge) continue;
+              if (getChargeGainForAp(pawn, total, config) <= 0) continue;
+              moves.push({ kind: "charge", pawnId: pawn.id, ap: { row, col } });
+            }
+          }
+        }
+        const enemies = getAdjacentEnemies(state, pawn.id);
+        if (enemies.length > 0) {
+          for (let row = 0; row <= rowMax; row += 1) {
+            for (let col = 0; col <= colMax; col += 1) {
+              const total = row + col;
+              if (total < config.rules.actionCosts.attack) continue;
+              for (const enemy of enemies) {
+                moves.push({
+                  kind: "attack",
+                  pawnId: pawn.id,
+                  targetPawnId: enemy.id,
+                  ap: { row, col }
+                });
+              }
+            }
+          }
+        }
+        if (pawn.charges >= config.rules.splitMinCharges) {
+          const splitCells = getSplitTargets(state, pawn.id, config);
+          if (splitCells.length > 0) {
+            const cost = config.rules.actionCosts.split;
+            for (let row = 0; row <= rowMax; row += 1) {
+              const col = cost - row;
+              if (col < 0 || col > colMax) continue;
+              for (const to of splitCells) {
+                moves.push({ kind: "split", pawnId: pawn.id, to, ap: { row, col } });
+              }
+            }
+          }
+        }
+      }
+    }
+    moves.push({ kind: "endTurn" });
+    return moves;
+  }
+  function applyMove(state, move, config) {
+    const validation = validateMove(state, move, config);
     if (!validation.ok) return validation;
     const next = cloneGameState(state);
     next.changedPawnIds = [];
-    const { combat } = executeAction(next, action, config);
-    next.manoeuvresLeft = Math.max(0, next.manoeuvresLeft - 1);
     const events = [];
+    if (move.kind === "endTurn") {
+      endTurn(next, config, events, "ended");
+      return { ok: true, state: next, events, combat: null };
+    }
+    const { combat } = executeMove(next, move, config);
+    if (move.kind === "move") next.movesLeft = Math.max(0, next.movesLeft - 1);
+    else if (move.kind === "shift") next.shiftsLeft = Math.max(0, next.shiftsLeft - 1);
+    else next.actionsLeft = Math.max(0, next.actionsLeft - 1);
     const winner = computeWinner(next);
     if (winner !== null) {
       next.winner = winner;
       events.push(winner === "draw" ? { type: "draw" } : { type: "gameOver", winner });
       return { ok: true, state: next, events, combat };
     }
-    if (next.manoeuvresLeft <= 0) {
-      endTurn(next, config, events, "manoeuvresSpent");
-    } else if (!hasAnyLegalAction(next, next.currentPlayer, config)) {
-      events.push({ type: "autoPassed", player: next.currentPlayer });
-      endTurn(next, config, events, "noManoeuvres");
+    if (next.movesLeft <= 0 && next.shiftsLeft <= 0 && next.actionsLeft <= 0) {
+      endTurn(next, config, events, "allUsed");
     }
     return { ok: true, state: next, events, combat };
   }
@@ -1600,10 +1630,6 @@
   }
   function sideScore(state, side, config, weights) {
     const size = config.boardSize;
-    const colCounts = new Array(size).fill(0);
-    const rowCounts = new Array(size).fill(0);
-    const empowersByCol = new Array(size).fill(0);
-    const empowersByRow = new Array(size).fill(0);
     const zoneCount = getZoneCount(config);
     const ownZoneCharges = new Array(zoneCount).fill(0);
     const enemyZoneCharges = new Array(zoneCount).fill(0);
@@ -1615,20 +1641,6 @@
         } else {
           enemyZoneCharges[zoneIndex] = (enemyZoneCharges[zoneIndex] ?? 0) + pawn.charges;
         }
-      }
-      if (pawn.owner !== side) continue;
-      colCounts[pawn.col] = (colCounts[pawn.col] ?? 0) + 1;
-      rowCounts[pawn.row] = (rowCounts[pawn.row] ?? 0) + 1;
-    }
-    for (const token of state.tokens) {
-      if (token.owner !== side || token.type !== "empower" || token.location !== "board") {
-        continue;
-      }
-      if (token.row === null || token.col === null) continue;
-      if (token.row === -1 || token.row === size) {
-        empowersByCol[token.col] = (empowersByCol[token.col] ?? 0) + 1;
-      } else {
-        empowersByRow[token.row] = (empowersByRow[token.row] ?? 0) + 1;
       }
     }
     let score = 0;
@@ -1645,28 +1657,10 @@
       if (pawn.owner !== side) continue;
       const progress = side === "top" ? pawn.row : size - 1 - pawn.row;
       const centrality = (size - 1 - Math.abs(2 * pawn.col - (size - 1))) / 2;
-      const empowerPoints = ((empowersByCol[pawn.col] ?? 0) + (empowersByRow[pawn.row] ?? 0)) * config.rules.empowerBonus;
-      score += pawn.charges * weights.charge + weights.pawn + progress * weights.advancement + centrality * weights.centerColumn + empowerPoints * weights.empowerPower;
+      score += pawn.charges * weights.charge + weights.pawn + progress * weights.advancement + centrality * weights.centerColumn;
     }
-    for (const token of state.tokens) {
-      if (token.owner !== side) continue;
-      if (token.location === "hand") {
-        score += weights.tokenInHand[token.type];
-        continue;
-      }
-      if (token.type === "empower") {
-        score += weights.tokenActive.empower;
-        continue;
-      }
-      if (token.consumed) {
-        score += weights.tokenConsumed[token.type];
-        continue;
-      }
-      let aligned = 0;
-      if (token.row !== null && token.col !== null) {
-        aligned = token.row === -1 || token.row === size ? colCounts[token.col] ?? 0 : rowCounts[token.row] ?? 0;
-      }
-      score += weights.tokenActive[token.type] + Math.min(aligned, 3) * weights.tokenAligned;
+    for (const stack of state.apStacks) {
+      if (stack.owner === side) score += stack.count * weights.ap;
     }
     return score;
   }
@@ -1676,162 +1670,57 @@
     return score === 0 ? 0 : score;
   }
   function generateLegalMoves(state, config) {
-    if (state.winner !== null || state.manoeuvresLeft <= 0) return [];
-    const player = state.currentPlayer;
-    const ownPawns = state.pawns.filter((pawn) => pawn.owner === player);
-    if (ownPawns.length === 0) return [];
-    const ownTokens = state.tokens.filter((token) => token.owner === player);
-    const moves = [];
-    for (const token of ownTokens) {
-      if (token.location === "hand") {
-        for (const to of getPlacementCells(state, token.id, config)) {
-          moves.push({ kind: "tokenPlace", tokenId: token.id, to });
-        }
-        continue;
-      }
-      for (const to of getTokenStepTargets(state, token.id, config)) {
-        moves.push({ kind: "tokenStep", tokenId: token.id, to });
-      }
-      if (token.consumed && token.type !== "empower") {
-        moves.push({ kind: "tokenFlip", tokenId: token.id });
-      }
-      for (const otherId of getSwapTargets(state, token.id)) {
-        if (token.id < otherId) {
-          moves.push({ kind: "tokenSwap", tokenId: token.id, withTokenId: otherId });
-        }
-      }
-    }
-    for (const pawn of ownPawns) {
-      for (const to of getRegularMoveTargets(state, pawn.id, config)) {
-        moves.push({ kind: "pawnMove", pawnId: pawn.id, to });
-      }
-      for (const token of getAlignedTokensForPawn(state, pawn.id, config)) {
-        const preview = getActivationTargets(state, pawn.id, token.id, config);
-        if (!preview) continue;
-        if (preview.effect === "charge") {
-          if (getChargeGain(pawn, config) > 0) {
-            moves.push({ kind: "tokenActivate", pawnId: pawn.id, tokenId: token.id });
-          }
-        } else if (preview.effect === "attack") {
-          for (const targetPawnId of preview.targetPawnIds) {
-            moves.push({
-              kind: "tokenActivate",
-              pawnId: pawn.id,
-              tokenId: token.id,
-              targetPawnId
-            });
-          }
-        } else {
-          for (const to of preview.cells) {
-            moves.push({ kind: "tokenActivate", pawnId: pawn.id, tokenId: token.id, to });
-          }
-        }
-      }
-    }
-    return moves;
+    return getLegalMoves(state, config);
   }
   function candidateMoves(state, config) {
-    const raw = generateLegalMoves(state, config);
-    const filtered = [];
-    const seenPlacements = /* @__PURE__ */ new Set();
-    for (const move of raw) {
-      if (move.kind === "tokenPlace") {
-        const token = findToken(state, move.tokenId);
-        if (!token) continue;
-        const key = `${token.type}:${move.to.row},${move.to.col}`;
-        if (seenPlacements.has(key)) continue;
-        seenPlacements.add(key);
-      } else if (move.kind === "tokenSwap") {
-        const first = findToken(state, move.tokenId);
-        const second = findToken(state, move.withTokenId);
-        if (first && second && first.type === second.type && first.consumed === second.consumed) {
-          continue;
-        }
-      }
-      filtered.push(move);
-    }
-    return filtered;
+    return generateLegalMoves(state, config);
   }
   function stateKey(state) {
-    let key = `${state.currentPlayer}|${state.manoeuvresLeft}|${state.round}|${state.scores.top},${state.scores.bottom}|${state.zoneBonuses.join(",")}|${state.zoneValueOffsets.join(",")}|`;
+    let key = `${state.currentPlayer}|${state.movesLeft},${state.shiftsLeft},${state.actionsLeft}|${state.round}|${state.scores.top},${state.scores.bottom}|${state.zoneBonuses.join(",")}|${state.zoneValueOffsets.join(",")}|`;
     for (const pawn of state.pawns) {
       key += `${pawn.id}:${pawn.owner}:${pawn.row},${pawn.col},${pawn.charges};`;
     }
     key += "|";
-    for (const token of state.tokens) {
-      const place = token.location === "hand" ? "h" : `${token.row},${token.col}`;
-      key += `${token.id}:${token.type}:${token.owner}:${place}:${token.consumed ? 1 : 0};`;
+    const stacks = state.apStacks.slice().sort((a, b) => a.row - b.row || a.col - b.col || (a.owner < b.owner ? -1 : 1));
+    for (const stack of stacks) {
+      key += `${stack.owner}:${stack.row},${stack.col},${stack.count};`;
     }
     return key;
   }
   function moveKey(move) {
     switch (move.kind) {
-      case "pawnMove":
-        return `pm|${move.pawnId}|${move.to.row},${move.to.col}`;
-      case "tokenActivate":
-        return `ta|${move.pawnId}|${move.tokenId}|${move.to ? `${move.to.row},${move.to.col}` : ""}|${move.targetPawnId ?? ""}`;
-      case "tokenPlace":
-        return `tp|${move.tokenId}|${move.to.row},${move.to.col}`;
-      case "tokenStep":
-        return `ts|${move.tokenId}|${move.to.row},${move.to.col}`;
-      case "tokenFlip":
-        return `tf|${move.tokenId}`;
-      case "tokenSwap":
-        return `sw|${move.tokenId}|${move.withTokenId}`;
+      case "move":
+        return `m|${move.pawnId}|${move.to.row},${move.to.col}`;
+      case "shift":
+        return `s|${move.from.row},${move.from.col}|${move.to.row},${move.to.col}`;
+      case "charge":
+        return `c|${move.pawnId}|${move.ap.row},${move.ap.col}`;
+      case "attack":
+        return `a|${move.pawnId}|${move.targetPawnId}|${move.ap.row},${move.ap.col}`;
+      case "split":
+        return `sp|${move.pawnId}|${move.to.row},${move.to.col}|${move.ap.row},${move.ap.col}`;
+      case "endTurn":
+        return "end";
     }
   }
-  function ownPawnsAlignedWithActionCell(state, owner, row, col, config) {
-    const size = config.boardSize;
-    let count = 0;
-    for (const pawn of state.pawns) {
-      if (pawn.owner !== owner) continue;
-      if (row === -1 || row === size) {
-        if (pawn.col === col) count += 1;
-      } else if (pawn.row === row) {
-        count += 1;
-      }
-    }
-    return count;
-  }
-  function movePriority(state, move, config) {
+  function movePriority(state, move, _config) {
     switch (move.kind) {
-      case "tokenActivate": {
-        const token = findToken(state, move.tokenId);
-        if (!token) return 0;
-        if (token.type === "attack") return 900;
-        if (token.type === "charge") return 800;
-        if (token.type === "split") return 650;
-        return 100;
-      }
-      case "tokenPlace": {
-        const token = findToken(state, move.tokenId);
-        if (!token) return 0;
-        const aligned = ownPawnsAlignedWithActionCell(state, token.owner, move.to.row, move.to.col, config);
-        const typeBonus = token.type === "empower" ? 60 : token.type === "attack" ? 30 : 0;
-        return 200 + Math.min(aligned, 3) * 40 + typeBonus;
-      }
-      case "tokenFlip":
-        return 260;
-      case "pawnMove": {
+      case "attack":
+        return 900;
+      case "charge":
+        return 800;
+      case "split":
+        return 650;
+      case "move": {
         const pawn = findPawn(state, move.pawnId);
         if (!pawn) return 0;
         const forward = pawn.owner === "top" ? move.to.row - pawn.row : pawn.row - move.to.row;
         return 320 + forward * 25;
       }
-      case "tokenStep": {
-        const token = findToken(state, move.tokenId);
-        if (!token) return 0;
-        const newAlignment = ownPawnsAlignedWithActionCell(
-          state,
-          token.owner,
-          move.to.row,
-          move.to.col,
-          config
-        );
-        return 120 + Math.min(newAlignment, 2) * 20;
-      }
-      case "tokenSwap":
-        return 40;
+      case "shift":
+        return 160;
+      case "endTurn":
+        return -500;
     }
   }
   function orderMovesHeuristically(state, moves, ctx, ttMoveKey) {
@@ -1845,7 +1734,7 @@
   function buildChildren(state, moves, maximizing, ctx, ttMoveKey) {
     const children = [];
     for (const move of moves) {
-      const result = applyAction(state, move, ctx.config);
+      const result = applyMove(state, move, ctx.config);
       if (!result.ok) continue;
       children.push({
         move,
@@ -1903,7 +1792,7 @@
       for (const move of ordered) {
         examined += 1;
         if ((examined & 15) === 0 && ctx.now() > ctx.deadline) throw TIMEOUT;
-        const result = applyAction(state, move, ctx.config);
+        const result = applyMove(state, move, ctx.config);
         if (!result.ok) continue;
         const score = result.state.winner !== null ? terminalScore(result.state.winner, ctx.rootSide, ply + 1) : evaluateState(result.state, ctx.config, ctx.rootSide, ctx.weights);
         if (maximizing) {
@@ -2090,7 +1979,7 @@
       let fallbackScore = -INF;
       const fallbackMoves = [];
       for (const move of rootMoves) {
-        const applied = applyAction(state, move, config);
+        const applied = applyMove(state, move, config);
         if (!applied.ok) continue;
         const score = evaluateState(applied.state, config, rootSide, weights);
         fallbackMoves.push({ move, score });
@@ -2149,11 +2038,8 @@
     ),
     close: stroke('<path d="M18 6 6 18"/><path d="m6 6 12 12"/>')
   };
-  var TOKEN_ICONS = {
+  var ACTION_ICONS = {
     charge: '<svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2" fill="currentColor" stroke="none"/></svg>',
-    empower: stroke(
-      '<path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><line x1="12" y1="8" x2="12" y2="16"/><line x1="8" y1="12" x2="16" y2="12"/>'
-    ),
     attack: stroke(
       '<path d="M14.5 17.5 3 6V3h3l11.5 11.5"/><path d="m13 19 6-6"/><path d="m16 16 4 4"/><path d="m19 21 2-2"/>'
     ),
@@ -6240,8 +6126,8 @@
   var $dd0187d7f28e386f$export$2e2bcd8739ae039 = (0, $416260bce337df90$export$ecd1fc136c422448);
 
   // src/protocol.ts
-  var PROTOCOL_VERSION = 4;
-  var MATCH_PEER_PREFIX = "wargame-v4-";
+  var PROTOCOL_VERSION = 5;
+  var MATCH_PEER_PREFIX = "wargame-v5-";
   var MATCH_CODE_LENGTH = 6;
   var MATCH_CODE_ALPHABET = "ABCDEFGHJKMNPQRSTUVWXYZ23456789";
   function generateMatchCode(random = Math.random) {
@@ -6298,9 +6184,6 @@
     if (!isRecord(value)) return false;
     return typeof value.top === "number" && Number.isSafeInteger(value.top) && value.top >= 0 && typeof value.bottom === "number" && Number.isSafeInteger(value.bottom) && value.bottom >= 0;
   }
-  function isTokenType(value) {
-    return typeof value === "string" && TOKEN_TYPES.includes(value);
-  }
   function parseCoord(value) {
     if (!isRecord(value)) return null;
     const { row, col } = value;
@@ -6309,48 +6192,50 @@
     if (row < -1 || row > 32 || col < -1 || col > 32) return null;
     return { row, col };
   }
-  function parseManoeuvre(value) {
+  function parseApSpend(value) {
+    if (!isRecord(value)) return null;
+    const { row, col } = value;
+    if (typeof row !== "number" || typeof col !== "number") return null;
+    if (!Number.isSafeInteger(row) || !Number.isSafeInteger(col)) return null;
+    if (row < 0 || col < 0 || row > 32 || col > 32) return null;
+    return { row, col };
+  }
+  function parseMove(value) {
     if (!isRecord(value)) return null;
     switch (value.kind) {
-      case "pawnMove": {
+      case "move": {
         if (!isShortString(value.pawnId)) return null;
         const to = parseCoord(value.to);
         if (!to) return null;
-        return { kind: "pawnMove", pawnId: value.pawnId, to };
+        return { kind: "move", pawnId: value.pawnId, to };
       }
-      case "tokenActivate": {
-        if (!isShortString(value.pawnId) || !isShortString(value.tokenId)) return null;
-        const action = {
-          kind: "tokenActivate",
-          pawnId: value.pawnId,
-          tokenId: value.tokenId
-        };
-        if (value.to !== void 0) {
-          const to = parseCoord(value.to);
-          if (!to) return null;
-          action.to = to;
-        }
-        if (value.targetPawnId !== void 0) {
-          if (!isShortString(value.targetPawnId)) return null;
-          action.targetPawnId = value.targetPawnId;
-        }
-        return action;
-      }
-      case "tokenPlace":
-      case "tokenStep": {
-        if (!isShortString(value.tokenId)) return null;
+      case "shift": {
+        const from = parseCoord(value.from);
         const to = parseCoord(value.to);
-        if (!to) return null;
-        return { kind: value.kind, tokenId: value.tokenId, to };
+        if (!from || !to) return null;
+        return { kind: "shift", from, to };
       }
-      case "tokenFlip": {
-        if (!isShortString(value.tokenId)) return null;
-        return { kind: "tokenFlip", tokenId: value.tokenId };
+      case "charge": {
+        if (!isShortString(value.pawnId)) return null;
+        const ap = parseApSpend(value.ap);
+        if (!ap) return null;
+        return { kind: "charge", pawnId: value.pawnId, ap };
       }
-      case "tokenSwap": {
-        if (!isShortString(value.tokenId) || !isShortString(value.withTokenId)) return null;
-        return { kind: "tokenSwap", tokenId: value.tokenId, withTokenId: value.withTokenId };
+      case "attack": {
+        if (!isShortString(value.pawnId) || !isShortString(value.targetPawnId)) return null;
+        const ap = parseApSpend(value.ap);
+        if (!ap) return null;
+        return { kind: "attack", pawnId: value.pawnId, targetPawnId: value.targetPawnId, ap };
       }
+      case "split": {
+        if (!isShortString(value.pawnId)) return null;
+        const to = parseCoord(value.to);
+        const ap = parseApSpend(value.ap);
+        if (!to || !ap) return null;
+        return { kind: "split", pawnId: value.pawnId, to, ap };
+      }
+      case "endTurn":
+        return { kind: "endTurn" };
       default:
         return null;
     }
@@ -6359,25 +6244,20 @@
     if (!isRecord(value)) return false;
     return isShortString(value.id) && isPlayerId(value.owner) && typeof value.row === "number" && Number.isSafeInteger(value.row) && value.row >= 0 && value.row <= 32 && typeof value.col === "number" && Number.isSafeInteger(value.col) && value.col >= 0 && value.col <= 32 && isFiniteNumber(value.charges);
   }
-  function isActionToken(value) {
+  function isApStack(value) {
     if (!isRecord(value)) return false;
-    if (!isShortString(value.id) || !isTokenType(value.type) || !isPlayerId(value.owner) || typeof value.consumed !== "boolean") {
-      return false;
-    }
-    if (value.location === "hand") return value.row === null && value.col === null;
-    if (value.location !== "board") return false;
-    return typeof value.row === "number" && Number.isSafeInteger(value.row) && value.row >= -1 && value.row <= 32 && typeof value.col === "number" && Number.isSafeInteger(value.col) && value.col >= -1 && value.col <= 32;
+    return isPlayerId(value.owner) && typeof value.row === "number" && Number.isSafeInteger(value.row) && value.row >= -1 && value.row <= 32 && typeof value.col === "number" && Number.isSafeInteger(value.col) && value.col >= -1 && value.col <= 32 && typeof value.count === "number" && Number.isSafeInteger(value.count) && value.count >= 1 && value.count <= 999;
   }
   function isGameState(value) {
     if (!isRecord(value)) return false;
     if (!Array.isArray(value.pawns) || !value.pawns.every(isPawn)) return false;
-    if (!Array.isArray(value.tokens) || !value.tokens.every(isActionToken)) return false;
+    if (!Array.isArray(value.apStacks) || !value.apStacks.every(isApStack)) return false;
     if (!Array.isArray(value.changedPawnIds) || !value.changedPawnIds.every(isShortString)) {
       return false;
     }
     if (!isPlayerId(value.currentPlayer)) return false;
-    if (!Number.isSafeInteger(value.manoeuvresLeft) || value.manoeuvresLeft < 0) {
-      return false;
+    for (const budget of [value.movesLeft, value.shiftsLeft, value.actionsLeft]) {
+      if (!Number.isSafeInteger(budget) || budget < 0) return false;
     }
     if (value.winner !== null && !isWinner(value.winner)) return false;
     if (!isScoreRecord(value.scores)) return false;
@@ -6395,18 +6275,14 @@
     if (!Number.isSafeInteger(value.nextPawnNumber) || value.nextPawnNumber < 1) {
       return false;
     }
-    if (!Number.isSafeInteger(value.nextTokenNumber) || value.nextTokenNumber < 1) {
-      return false;
-    }
     return true;
   }
   function isGameEvent(value) {
     if (!isRecord(value) || typeof value.type !== "string") return false;
     switch (value.type) {
       case "turnEnded":
-        return isPlayerId(value.player) && (value.reason === "manoeuvresSpent" || value.reason === "noManoeuvres");
+        return isPlayerId(value.player) && (value.reason === "allUsed" || value.reason === "ended");
       case "turnStarted":
-      case "autoPassed":
         return isPlayerId(value.player);
       case "roundScored": {
         if (!Number.isSafeInteger(value.round) || value.round < 1) return false;
@@ -6427,7 +6303,7 @@
   }
   function isCombatant(value) {
     if (!isRecord(value)) return false;
-    return isShortString(value.id) && isPlayerId(value.owner) && isFiniteNumber(value.chargesBefore) && isFiniteNumber(value.empowerBonus) && isFiniteNumber(value.power) && (value.chargesAfter === null || isFiniteNumber(value.chargesAfter)) && typeof value.destroyed === "boolean";
+    return isShortString(value.id) && isPlayerId(value.owner) && isFiniteNumber(value.chargesBefore) && isFiniteNumber(value.powerBonus) && isFiniteNumber(value.power) && (value.chargesAfter === null || isFiniteNumber(value.chargesAfter)) && typeof value.destroyed === "boolean";
   }
   function isCombatReport(value) {
     if (!isRecord(value)) return false;
@@ -6464,7 +6340,7 @@
         return { t: "join", v: value.v, code: normalizeMatchCode(value.code) };
       }
       case "action": {
-        const action = parseManoeuvre(value.action);
+        const action = parseMove(value.action);
         return action ? { t: "action", action } : null;
       }
       case "undo":
@@ -7129,7 +7005,6 @@
     set("--highlight", config.theme.highlight);
     set("--highlight-ink", config.theme.highlightInk);
     set("--changed", config.theme.changedCharge);
-    set("--empowered", config.theme.empoweredCharge);
     set("--danger", config.theme.danger);
     set("--overlay", config.theme.overlay);
     set("--shadow", config.theme.shadow);
@@ -7137,11 +7012,9 @@
     set("--computer-move-ms", `${config.ui.computerMoveHighlightMs}ms`);
     set("--kill-bonus-pop-ms", `${config.ui.killBonusPopMs}ms`);
     set("--scoring-value-change-ms", `${config.ui.scoringValueChangeMs}ms`);
-    const handColumns = Math.max(
-      1,
-      ...PLAYER_IDS.map((player) => config.players[player].hand.length)
-    );
-    set("--hand-cols", String(handColumns));
+    set("--ap-shift-ms", `${config.ui.apShiftSlideMs}ms`);
+    set("--ap-expire-ms", `${config.ui.apExpireFadeMs}ms`);
+    set("--ap-spawn-ms", `${config.ui.apSpawnPopMs}ms`);
     for (const player of PLAYER_IDS) {
       const palette = config.players[player];
       set(`--${player}`, palette.color);
@@ -7174,17 +7047,15 @@
   var bottomScoreValue = requireElement("#bottomScore");
   var roundChip = requireElement("#roundChip");
   var roundValue = requireElement("#roundValue");
-  var movesChip = requireElement("#movesChip");
-  var movesCount = requireElement("#movesCount");
-  var movesPips = requireElement("#movesPips");
+  var moveIndicator = requireElement("#moveIndicator");
+  var shiftIndicator = requireElement("#shiftIndicator");
+  var actionIndicator = requireElement("#actionIndicator");
+  var moveIndicatorIcon = requireElement("#moveIndicatorIcon");
+  var shiftIndicatorIcon = requireElement("#shiftIndicatorIcon");
+  var actionIndicatorIcon = requireElement("#actionIndicatorIcon");
+  var endTurnBtn = requireElement("#endTurnBtn");
   var hintText = requireElement("#hintText");
   var cancelBtn = requireElement("#cancelBtn");
-  var topHandSection = requireElement("#topHandSection");
-  var topHand = requireElement("#topHand");
-  var topHandLabel = requireElement("#topHandLabel");
-  var bottomHandSection = requireElement("#bottomHandSection");
-  var bottomHand = requireElement("#bottomHand");
-  var bottomHandLabel = requireElement("#bottomHandLabel");
   var boardSlot = requireElement("#boardSlot");
   var board = requireElement("#board");
   var turnBanner = requireElement("#turnBanner");
@@ -7192,7 +7063,6 @@
   var turnBannerSub = requireElement("#turnBannerSub");
   var toastHost = requireElement("#toastHost");
   var popoverLayer = requireElement("#popoverLayer");
-  var popoverScrim = requireElement("#popoverScrim");
   var popover = requireElement("#popover");
   var popoverContent = requireElement("#popoverContent");
   var modalLayer = requireElement("#modalLayer");
@@ -7205,6 +7075,7 @@
   var SOLO_HUMAN_SIDE = "bottom";
   var game = createInitialState(CONFIG);
   var mode = null;
+  var spendState = null;
   var history = [];
   var popoverOpen = false;
   var modalOpen = false;
@@ -7240,9 +7111,6 @@
   function pluralize(count, singular, plural = `${singular}s`) {
     return count === 1 ? singular : plural;
   }
-  function articleFor(word) {
-    return /^[aeiou]/i.test(word) ? "an" : "a";
-  }
   function playerLabel(player) {
     return CONFIG.players[player].label;
   }
@@ -7261,152 +7129,105 @@
   function clamp(value, min, max) {
     return Math.min(Math.max(value, min), max);
   }
-  function lineName(axis, lineNumber) {
-    return `${axis === "row" ? "row" : "column"} ${lineNumber}`;
+  function totalApForPawn(pawn) {
+    const access = getPawnApAccess(game, pawn, CONFIG);
+    return access.rowCount + access.colCount;
   }
-  function zoneName(zone) {
-    switch (zone) {
-      case "up":
-        return "Top action row";
-      case "left":
-        return "Top action column";
-      case "bottom":
-        return "Bottom action row";
-      case "right":
-        return "Bottom action column";
-    }
-  }
-  function tokenCoord(token) {
-    if (token.location !== "board" || token.row === null || token.col === null) return null;
-    return { row: token.row, col: token.col };
-  }
-  function tokenLineNumber(pawn, axis) {
-    return axis === "row" ? pawn.row : pawn.col;
-  }
-  function tokenZoneOrder(token) {
-    const zone = getTokenZone(token, CONFIG);
-    if (!zone) return 2;
-    return getZoneKind(zone) === "row" ? 0 : 1;
+  function pawnApCellKeySet(pawn) {
+    const access = getPawnApAccess(game, pawn, CONFIG);
+    return /* @__PURE__ */ new Set([coordKey(access.rowCell), coordKey(access.colCell)]);
   }
   function emptyModeView(hint) {
     return {
       targetCells: /* @__PURE__ */ new Set(),
-      targetPawnIds: /* @__PURE__ */ new Set(),
-      targetTokenIds: /* @__PURE__ */ new Set(),
+      blockedCells: /* @__PURE__ */ new Set(),
+      apCells: /* @__PURE__ */ new Set(),
       sourceCellKey: null,
-      handTokenId: null,
       hint
     };
   }
   function buildModeView(activeMode) {
-    if (activeMode.kind === "pawnStep") {
+    if (activeMode.kind === "pawn") {
       const pawn2 = findPawn(game, activeMode.pawnId);
       if (!pawn2) return emptyModeView("Choose a highlighted cell.");
+      const moveTargets = game.movesLeft > 0 ? new Set(getRegularMoveTargets(game, pawn2.id, CONFIG).map(coordKey)) : /* @__PURE__ */ new Set();
       return {
-        targetCells: new Set(getRegularMoveTargets(game, pawn2.id, CONFIG).map(coordKey)),
-        targetPawnIds: /* @__PURE__ */ new Set(),
-        targetTokenIds: /* @__PURE__ */ new Set(),
+        targetCells: moveTargets,
+        blockedCells: /* @__PURE__ */ new Set(),
+        apCells: pawnApCellKeySet(pawn2),
         sourceCellKey: coordKey(pawn2),
-        handTokenId: null,
-        hint: "Move: choose a highlighted cell along a row, column or diagonal."
+        hint: game.movesLeft > 0 ? "Tap a highlighted cell to move, or choose a pawn action." : "Move already used \u2014 choose a pawn action or End Turn."
       };
     }
-    if (activeMode.kind === "tokenPlace") {
-      const token = findToken(game, activeMode.tokenId);
-      const tokenName = token ? CONFIG.tokens[token.type].name : "token";
+    if (activeMode.kind === "apShift") {
+      const stack = game.apStacks.find(
+        (item) => item.row === activeMode.from.row && item.col === activeMode.from.col
+      );
+      if (!stack) return emptyModeView("Choose an AP stack.");
+      const targets = getShiftTargets(game, activeMode.from, CONFIG);
       return {
-        targetCells: new Set(getPlacementCells(game, activeMode.tokenId, CONFIG).map(coordKey)),
-        targetPawnIds: /* @__PURE__ */ new Set(),
-        targetTokenIds: /* @__PURE__ */ new Set(),
-        sourceCellKey: null,
-        handTokenId: activeMode.tokenId,
-        hint: `Place ${tokenName}: tap a highlighted action cell.`
-      };
-    }
-    if (activeMode.kind === "tokenStep") {
-      const token = findToken(game, activeMode.tokenId);
-      if (!token) return emptyModeView("Choose a highlighted action cell.");
-      const name = CONFIG.tokens[token.type].name;
-      const coords = tokenCoord(token);
-      return {
-        targetCells: new Set(getTokenStepTargets(game, token.id, CONFIG).map(coordKey)),
-        targetPawnIds: /* @__PURE__ */ new Set(),
-        targetTokenIds: /* @__PURE__ */ new Set(),
-        sourceCellKey: coords ? coordKey(coords) : null,
-        handTokenId: null,
-        hint: `Move ${name}: tap a highlighted action cell.`
-      };
-    }
-    if (activeMode.kind === "tokenSwap") {
-      const token = findToken(game, activeMode.tokenId);
-      if (!token) return emptyModeView("Choose another of your tokens.");
-      const name = CONFIG.tokens[token.type].name;
-      const coords = tokenCoord(token);
-      const targetTokenIds = new Set(getSwapTargets(game, token.id));
-      const targetCells = /* @__PURE__ */ new Set();
-      for (const id of targetTokenIds) {
-        const partner = findToken(game, id);
-        const partnerCoords = partner ? tokenCoord(partner) : null;
-        if (partnerCoords) targetCells.add(coordKey(partnerCoords));
-      }
-      return {
-        targetCells,
-        targetPawnIds: /* @__PURE__ */ new Set(),
-        targetTokenIds,
-        sourceCellKey: coords ? coordKey(coords) : null,
-        handTokenId: null,
-        hint: `Invert ${name}: tap another of your tokens.`
+        targetCells: new Set(targets.legal.map(coordKey)),
+        blockedCells: new Set(targets.blocked.map(coordKey)),
+        apCells: /* @__PURE__ */ new Set(),
+        sourceCellKey: coordKey(activeMode.from),
+        hint: "Shift AP: tap a highlighted track cell. Disabled cells cannot hold this stack."
       };
     }
     const pawn = findPawn(game, activeMode.pawnId);
     if (!pawn) return emptyModeView("Choose a highlighted target.");
-    const preview = getActivationTargets(game, pawn.id, activeMode.tokenId, CONFIG);
-    if (!preview) return emptyModeView("Choose a highlighted target.");
-    if (activeMode.kind === "tokenAttack") {
-      const targetPawnIds = new Set(preview.targetPawnIds);
-      const targetCells = /* @__PURE__ */ new Set();
-      for (const id of targetPawnIds) {
-        const target = findPawn(game, id);
-        if (target) targetCells.add(coordKey(target));
-      }
+    if (activeMode.kind === "attackTarget") {
+      const targetCells = new Set(
+        getAdjacentEnemies(game, pawn.id).map((enemy) => coordKey(enemy))
+      );
       return {
         targetCells,
-        targetPawnIds,
-        targetTokenIds: /* @__PURE__ */ new Set(),
+        blockedCells: /* @__PURE__ */ new Set(),
+        apCells: pawnApCellKeySet(pawn),
         sourceCellKey: coordKey(pawn),
-        handTokenId: null,
-        hint: "Attack: tap a highlighted enemy pawn."
+        hint: "Attack: tap a highlighted adjacent enemy pawn."
       };
     }
-    const line = preview.axis ? lineName(preview.axis, tokenLineNumber(pawn, preview.axis)) : "the token's line";
     return {
-      targetCells: new Set(preview.cells.map(coordKey)),
-      targetPawnIds: /* @__PURE__ */ new Set(),
-      targetTokenIds: /* @__PURE__ */ new Set(),
+      targetCells: new Set(getSplitTargets(game, pawn.id, CONFIG).map(coordKey)),
+      blockedCells: /* @__PURE__ */ new Set(),
+      apCells: pawnApCellKeySet(pawn),
       sourceCellKey: coordKey(pawn),
-      handTokenId: null,
-      hint: `Split: choose a highlighted adjacent cell in ${line}.`
+      hint: "Split: tap a highlighted adjacent cell for the new pawn."
     };
   }
-  function cellAriaLabel(coord, kind, zone, pawn, token) {
+  function buildSpendView(current) {
+    const pawn = findPawn(game, current.pawnId);
+    if (!pawn) return emptyModeView("Choose a pawn.");
+    let targetKey = null;
+    if (current.action === "attack" && current.targetPawnId) {
+      const target = findPawn(game, current.targetPawnId);
+      if (target) targetKey = coordKey(target);
+    } else if (current.action === "split" && current.to) {
+      targetKey = coordKey(current.to);
+    }
+    return {
+      targetCells: new Set(targetKey ? [targetKey] : []),
+      blockedCells: /* @__PURE__ */ new Set(),
+      apCells: /* @__PURE__ */ new Set(),
+      sourceCellKey: coordKey(pawn),
+      hint: "Adjust AP on the highlighted cells, then confirm."
+    };
+  }
+  function cellAriaLabel(coord, kind, pawn, stack) {
     let position;
     if (kind === "board") {
       position = `Board cell, row ${coord.row}, column ${coord.col}`;
-    } else if (zone) {
-      const slot = zone === "up" || zone === "bottom" ? coord.col + 1 : coord.row + 1;
-      position = `${zoneName(zone)}, slot ${slot}`;
     } else {
-      position = "Action cell";
+      const track = getTrackPosition(coord, CONFIG);
+      position = track ? `${playerLabel(track.owner)} ${track.axis === "row" ? "row" : "column"} AP track, cell ${track.index + 1}` : "Action cell";
     }
     if (pawn) {
-      const empowerBonus = getEmpowerBonus(game, pawn, CONFIG);
-      const empowerNote = empowerBonus > 0 ? ` Empowered: +${empowerBonus} power in combat.` : "";
-      return `${position}: ${playerLabel(pawn.owner)} pawn with ${pawn.charges} ${pluralize(pawn.charges, "charge")}.${empowerNote}`;
+      return `${position}: ${playerLabel(pawn.owner)} pawn with ${pawn.charges} ${pluralize(pawn.charges, "charge")}.`;
     }
-    if (token) {
-      const definition = CONFIG.tokens[token.type];
-      const face = token.consumed ? "consumed" : definition.passive ? "passive" : "active";
-      return `${position}: ${playerLabel(token.owner)} ${definition.name} token, ${face}.`;
+    if (stack) {
+      const track = getTrackPosition(coord, CONFIG);
+      const expiring = track?.index === CONFIG.boardSize - 1;
+      return `${position}: ${playerLabel(stack.owner)} AP stack with ${stack.count} AP${expiring ? ", expires next turn" : ""}.`;
     }
     return `${position}, empty.`;
   }
@@ -7414,22 +7235,100 @@
     const pawnEl = make("span", `pawn player-${pawn.owner}`);
     pawnEl.dataset.pieceId = pawn.id;
     if (game.changedPawnIds.includes(pawn.id)) pawnEl.classList.add("is-changed");
-    const empowerBonus = getEmpowerBonus(game, pawn, CONFIG);
-    if (empowerBonus > 0) pawnEl.classList.add("is-empowered");
     if (pawn.charges >= 10) pawnEl.classList.add("has-wide-number");
     pawnEl.setAttribute("aria-hidden", "true");
     pawnEl.appendChild(make("span", "pawn-charge", String(pawn.charges)));
     return pawnEl;
   }
-  function makeTokenElement(token) {
-    const definition = CONFIG.tokens[token.type];
-    const tokenEl = make("span", `action-token player-${token.owner}`);
-    tokenEl.dataset.pieceId = token.id;
-    if (token.consumed) tokenEl.classList.add("is-consumed");
-    else if (definition.passive) tokenEl.classList.add("is-passive");
-    tokenEl.setAttribute("aria-hidden", "true");
-    tokenEl.innerHTML = TOKEN_ICONS[token.type];
-    return tokenEl;
+  function makeApStackElement(stack, expiring) {
+    const stackEl = make("span", `ap-stack player-${stack.owner}`);
+    stackEl.dataset.stackKey = coordKey(stack);
+    if (expiring) stackEl.classList.add("is-expiring-soon");
+    stackEl.setAttribute("aria-hidden", "true");
+    for (let index = stack.count - 1; index >= 1; index -= 1) {
+      const under = make("span", "ap-chip is-under");
+      under.style.setProperty("--under-index", String(index));
+      stackEl.appendChild(under);
+    }
+    const top = make("span", "ap-chip is-top");
+    top.appendChild(make("span", "ap-count", String(stack.count)));
+    stackEl.appendChild(top);
+    return stackEl;
+  }
+  function spendTrackName(axis) {
+    return axis === "row" ? "row" : "column";
+  }
+  function spendReadoutLabel(axis, selected, max) {
+    return `${selected} of ${max} ${spendTrackName(axis)}-track AP selected`;
+  }
+  function spendStepLabel(axis, delta, selected, max) {
+    const action = delta < 0 ? "Take 1 fewer AP from" : "Take 1 more AP from";
+    return `${action} the ${spendTrackName(axis)} track (${selected} of ${max} selected)`;
+  }
+  function makeSpendControl(current, access, owner, axis, coord, selected, max) {
+    const control = make("div", `ap-spend-control player-${owner} ap-spend-${axis}`);
+    control.dataset.spendAxis = axis;
+    control.style.gridRow = String(coord.row + 2);
+    control.style.gridColumn = String(coord.col + 2);
+    control.setAttribute("role", "group");
+    control.setAttribute("aria-label", `${spendTrackName(axis)} track AP selection`);
+    const readout = make("span", "ap-spend-readout");
+    readout.setAttribute("aria-live", "polite");
+    readout.setAttribute("aria-label", spendReadoutLabel(axis, selected, max));
+    readout.append(
+      make("strong", "ap-spend-selected", String(selected)),
+      make("span", "ap-spend-max", `/${max}`)
+    );
+    const buttons = make("span", "ap-spend-buttons");
+    const minus = make("button", "ap-step-btn", "\u2212");
+    minus.type = "button";
+    minus.dataset.spendStep = "-1";
+    minus.disabled = !canStepAp(current, access, axis, -1);
+    minus.setAttribute("aria-label", spendStepLabel(axis, -1, selected, max));
+    minus.title = `Take 1 fewer AP from the ${spendTrackName(axis)} track`;
+    const plus = make("button", "ap-step-btn", "+");
+    plus.type = "button";
+    plus.dataset.spendStep = "1";
+    plus.disabled = !canStepAp(current, access, axis, 1);
+    plus.setAttribute("aria-label", spendStepLabel(axis, 1, selected, max));
+    plus.title = `Take 1 more AP from the ${spendTrackName(axis)} track`;
+    const step = (button, delta) => {
+      const hadFocus = document.activeElement === button;
+      adjustSpendAp(axis, delta);
+      if (!hadFocus || !button.disabled) return;
+      const alternative = buttons.querySelector(
+        `.ap-step-btn[data-spend-step="${-delta}"]`
+      );
+      if (alternative && !alternative.disabled) {
+        alternative.focus({ preventScroll: true });
+      } else {
+        popover.querySelector(".spend-confirm:not(:disabled)")?.focus({
+          preventScroll: true
+        });
+      }
+    };
+    minus.addEventListener("click", (event) => {
+      event.stopPropagation();
+      step(minus, -1);
+    });
+    plus.addEventListener("click", (event) => {
+      event.stopPropagation();
+      step(plus, 1);
+    });
+    buttons.append(minus, plus);
+    control.append(readout, buttons);
+    return control;
+  }
+  function makeGeneratorElement(owner) {
+    const generator = make("div", `generator player-${owner}`);
+    generator.dataset.generator = owner;
+    generator.setAttribute("role", "img");
+    generator.setAttribute("aria-label", `${playerLabel(owner)} AP generator`);
+    const core = make("span", "generator-core");
+    core.innerHTML = ACTION_ICONS.charge;
+    core.setAttribute("aria-hidden", "true");
+    generator.append(core, make("span", "generator-label", "AP"));
+    return generator;
   }
   function makeZoneOverlay(zoneIndex) {
     const coords = getZoneCoords(zoneIndex, CONFIG);
@@ -7460,11 +7359,36 @@
     const size = CONFIG.boardSize;
     const highlight = lastComputerMove;
     const fragment = document.createDocumentFragment();
+    const spendPawn = spendState ? findPawn(game, spendState.pawnId) : void 0;
+    const spendAccess = spendPawn ? getPawnApAccess(game, spendPawn, CONFIG) : null;
+    const spendCells = /* @__PURE__ */ new Map();
+    if (spendState && spendAccess) {
+      spendCells.set(coordKey(spendAccess.rowCell), {
+        axis: "row",
+        coord: spendAccess.rowCell,
+        selected: spendState.ap.row,
+        max: spendAccess.rowCount
+      });
+      spendCells.set(coordKey(spendAccess.colCell), {
+        axis: "col",
+        coord: spendAccess.colCell,
+        selected: spendState.ap.col,
+        max: spendAccess.colCount
+      });
+    }
     for (let gridRow = 0; gridRow < size + 2; gridRow += 1) {
       for (let gridCol = 0; gridCol < size + 2; gridCol += 1) {
         const onTopOrBottomEdge = gridRow === 0 || gridRow === size + 1;
         const onLeftOrRightEdge = gridCol === 0 || gridCol === size + 1;
         if (onTopOrBottomEdge && onLeftOrRightEdge) {
+          if (gridRow === 0 && gridCol === 0 || gridRow === size + 1 && gridCol === size + 1) {
+            const owner = gridRow === 0 ? "top" : "bottom";
+            const generator = makeGeneratorElement(owner);
+            generator.style.gridRow = String(gridRow + 1);
+            generator.style.gridColumn = String(gridCol + 1);
+            fragment.appendChild(generator);
+            continue;
+          }
           const corner = make("div", "corner-cell");
           corner.setAttribute("aria-hidden", "true");
           corner.style.gridRow = String(gridRow + 1);
@@ -7474,23 +7398,18 @@
         }
         let kind;
         let coord;
-        let zone = null;
         if (gridRow === 0) {
           kind = "action";
           coord = { row: -1, col: gridCol - 1 };
-          zone = "up";
         } else if (gridRow === size + 1) {
           kind = "action";
           coord = { row: size, col: gridCol - 1 };
-          zone = "bottom";
         } else if (gridCol === 0) {
           kind = "action";
           coord = { row: gridRow - 1, col: -1 };
-          zone = "left";
         } else if (gridCol === size + 1) {
           kind = "action";
           coord = { row: gridRow - 1, col: size };
-          zone = "right";
         } else {
           kind = "board";
           coord = { row: gridRow - 1, col: gridCol - 1 };
@@ -7505,12 +7424,13 @@
         cell.dataset.col = String(coord.col);
         cell.dataset.kind = kind;
         if (kind === "action") {
-          zone = zone ?? getActionZone(coord.row, coord.col, size);
-          if (zone) {
-            const owner = getZoneOwner(zone);
-            cell.classList.add("action-cell", `player-${owner}`);
-            cell.dataset.zone = zone;
-            cell.dataset.owner = owner;
+          const track = getTrackPosition(coord, CONFIG);
+          if (track) {
+            cell.classList.add("action-cell", "track-cell", `player-${track.owner}`);
+            cell.dataset.owner = track.owner;
+            cell.dataset.axis = track.axis;
+            cell.dataset.trackIndex = String(track.index);
+            if (track.index === size - 1) cell.classList.add("is-track-end");
           }
         } else {
           cell.classList.add("board-cell");
@@ -7519,20 +7439,38 @@
             cell.dataset.zoneShade = (boardZone.row + boardZone.col) % 2 === 0 ? "light" : "dark";
           }
         }
+        const spendCell = spendCells.get(key);
+        if (spendCell) {
+          cell.classList.add("is-ap-spend");
+          cell.dataset.spendAxis = spendCell.axis;
+        }
         const pawn = kind === "board" ? getPawnAt(game, coord.row, coord.col) : void 0;
-        const placedToken = kind === "action" ? getTokenAt(game, coord.row, coord.col) : void 0;
+        const stack = kind === "action" && !spendCell ? getApStackAt(game, coord) : void 0;
         if (pawn) cell.classList.add("has-piece");
-        if (placedToken) cell.classList.add("has-piece");
-        if (!pawn && !placedToken) cell.classList.add("is-empty");
+        if (stack) cell.classList.add("has-piece", "has-ap");
+        if (!pawn && !stack) cell.classList.add("is-empty");
         if (view) {
           if (view.targetCells.has(key)) cell.classList.add("is-target");
+          if (view.blockedCells.has(key)) cell.classList.add("is-blocked");
+          if (view.apCells.has(key)) cell.classList.add("is-ap-cell");
           if (view.sourceCellKey === key) cell.classList.add("is-source");
         }
-        const isFocusable = view ? view.targetCells.has(key) || view.sourceCellKey === key : Boolean(pawn || placedToken);
-        cell.tabIndex = isFocusable ? 0 : -1;
-        cell.setAttribute("aria-label", cellAriaLabel(coord, kind, zone, pawn, placedToken));
+        const isFocusable = view ? view.targetCells.has(key) || view.blockedCells.has(key) || view.apCells.has(key) || view.sourceCellKey === key : Boolean(pawn || stack);
+        cell.tabIndex = isFocusable && !spendState ? 0 : -1;
+        if (spendCell) {
+          cell.setAttribute("aria-hidden", "true");
+        } else {
+          cell.setAttribute("aria-label", cellAriaLabel(coord, kind, pawn, stack));
+        }
+        if (stack) {
+          const track = getTrackPosition(coord, CONFIG);
+          if (track?.index === size - 1) cell.title = "This AP stack expires at the start of your next turn.";
+        }
         if (pawn) cell.appendChild(makePawnElement(pawn));
-        if (placedToken) cell.appendChild(makeTokenElement(placedToken));
+        if (stack) {
+          const track = getTrackPosition(coord, CONFIG);
+          cell.appendChild(makeApStackElement(stack, track?.index === size - 1));
+        }
         if (highlight?.fromCells.has(key)) {
           const mark = make("span", "last-move-mark is-from");
           mark.setAttribute("aria-hidden", "true");
@@ -7544,6 +7482,21 @@
           cell.appendChild(mark);
         }
         fragment.appendChild(cell);
+      }
+    }
+    if (spendState && spendAccess && spendPawn) {
+      for (const spendCell of spendCells.values()) {
+        fragment.appendChild(
+          makeSpendControl(
+            spendState,
+            spendAccess,
+            spendPawn.owner,
+            spendCell.axis,
+            spendCell.coord,
+            spendCell.selected,
+            spendCell.max
+          )
+        );
       }
     }
     const zoneCount = getZoneCount(CONFIG);
@@ -7561,9 +7514,9 @@
       return "Computer is thinking\u2026";
     }
     if (playContext.kind === "online" || playContext.kind === "solo") {
-      return "Your turn \u2014 tap a pawn, token, or hand token.";
+      return "Your turn \u2014 tap a pawn or an AP stack.";
     }
-    return "Tap a pawn, token, or hand token.";
+    return "Tap a pawn or an AP stack.";
   }
   function syncScoreDisplayFromGame() {
     displayScores = { top: game.scores.top, bottom: game.scores.bottom };
@@ -7797,23 +7750,18 @@
     turnChip.classList.remove("player-top", "player-bottom");
     turnChip.classList.add(`player-${current}`);
     turnLabel.textContent = `${playerLabel(current)}'s turn`;
-    movesChip.setAttribute(
-      "aria-label",
-      `Manoeuvres remaining: ${game.manoeuvresLeft} of ${CONFIG.rules.manoeuvresPerTurn}`
-    );
-    movesChip.classList.toggle("is-spent", game.manoeuvresLeft <= 0);
-    const movesWord = movesChip.querySelector(".moves-word");
-    if (movesWord) {
-      movesWord.textContent = CONFIG.rules.manoeuvresPerTurn === 1 ? "Manoeuvre" : "Manoeuvres";
-    }
-    movesCount.textContent = String(game.manoeuvresLeft);
-    const pips = document.createDocumentFragment();
-    for (let index = 0; index < CONFIG.rules.manoeuvresPerTurn; index += 1) {
-      const pip = make("span", "move-pip");
-      if (index < game.manoeuvresLeft) pip.classList.add("is-filled");
-      pips.appendChild(pip);
-    }
-    movesPips.replaceChildren(pips);
+    const setFlag = (element, label, remaining, total) => {
+      const used = remaining <= 0;
+      element.classList.toggle("is-used", used);
+      element.classList.toggle("is-available", !used && total > 0);
+      element.setAttribute("aria-label", `${label}: ${used ? "used" : "available"}`);
+      const icon = element.querySelector(".turn-flag-icon");
+      if (icon) icon.hidden = used;
+    };
+    setFlag(moveIndicator, "Move", game.movesLeft, CONFIG.rules.movesPerTurn);
+    setFlag(shiftIndicator, "Shift", game.shiftsLeft, CONFIG.rules.shiftsPerTurn);
+    setFlag(actionIndicator, "Action", game.actionsLeft, CONFIG.rules.actionsPerTurn);
+    endTurnBtn.disabled = !canActNow();
     renderScoreboard();
     if (scoringActive) {
       hintText.textContent = "Scoring the round\u2026";
@@ -7822,6 +7770,10 @@
     } else if (game.winner !== null) {
       hintText.textContent = "Game over.";
       hintText.classList.remove("is-instruction");
+      cancelBtn.hidden = true;
+    } else if (spendState !== null && view) {
+      hintText.textContent = view.hint;
+      hintText.classList.add("is-instruction");
       cancelBtn.hidden = true;
     } else if (view) {
       hintText.textContent = view.hint;
@@ -7832,56 +7784,44 @@
       hintText.classList.remove("is-instruction");
       cancelBtn.hidden = true;
     }
-    undoBtn.disabled = scoringActive || !hasUndoAvailable() || guestIsWaiting();
-    resetBtn.disabled = scoringActive || guestIsWaiting();
+    undoBtn.disabled = scoringActive || !hasUndoAvailable() || guestIsWaiting() || spendState !== null;
+    resetBtn.disabled = scoringActive || guestIsWaiting() || spendState !== null;
   }
-  function renderHand(player) {
-    const section = player === "top" ? topHandSection : bottomHandSection;
-    const list = player === "top" ? topHand : bottomHand;
-    const isActivePlayer = game.winner === null && !scoringActive && game.currentPlayer === player;
-    let canPick = isActivePlayer;
+  function canActNow() {
+    if (scoringActive || game.winner !== null || modalOpen || spendState !== null) return false;
+    if (guestIsWaiting()) return false;
     if (playContext.kind === "online") {
-      canPick = canPick && playContext.side === player && !guestIsWaiting();
+      if (playContext.side !== game.currentPlayer) return false;
     } else if (playContext.kind === "solo") {
-      canPick = canPick && playContext.humanSide === player && !computerThinking;
+      if (playContext.humanSide !== game.currentPlayer || computerThinking) return false;
     }
-    section.classList.toggle("is-active", isActivePlayer);
-    const handTokens = game.tokens.filter(
-      (token) => token.owner === player && token.location === "hand"
+    return true;
+  }
+  function syncPawnPopover() {
+    if (spendState !== null || modalOpen || scoringActive || game.winner !== null || mode?.kind !== "pawn") {
+      closePopover();
+      return;
+    }
+    const pawn = findPawn(game, mode.pawnId);
+    if (!pawn) {
+      closePopover();
+      return;
+    }
+    const cell = board.querySelector(
+      `.cell[data-cell-key="${coordKey(pawn)}"]`
     );
-    const fragment = document.createDocumentFragment();
-    if (handTokens.length === 0) {
-      fragment.appendChild(make("p", "hand-empty", "No tokens in hand"));
-    } else {
-      for (const token of handTokens) {
-        const definition = CONFIG.tokens[token.type];
-        const selected = mode?.kind === "tokenPlace" && mode.tokenId === token.id;
-        const button = make("button", `hand-token player-${player}`);
-        button.type = "button";
-        button.dataset.tokenId = token.id;
-        button.disabled = !canPick;
-        button.setAttribute("aria-pressed", String(selected));
-        button.setAttribute(
-          "aria-label",
-          `${definition.name} token in ${playerLabel(player)} hand`
-        );
-        button.title = definition.description;
-        if (selected) button.classList.add("is-selected");
-        const icon = make("span", "hand-token-icon");
-        icon.innerHTML = TOKEN_ICONS[token.type];
-        icon.setAttribute("aria-hidden", "true");
-        button.append(icon, make("span", "hand-token-label", definition.name));
-        fragment.appendChild(button);
-      }
+    if (!cell) {
+      closePopover();
+      return;
     }
-    list.replaceChildren(fragment);
+    openPawnMenu(pawn, anchorRect(cell, ".pawn"));
   }
   function render() {
-    const view = mode ? buildModeView(mode) : null;
+    const view = spendState ? buildSpendView(spendState) : mode ? buildModeView(mode) : null;
     renderHud(view);
-    renderHand("top");
-    renderHand("bottom");
     renderBoard(view);
+    if (spendState) syncSpendPopover();
+    else syncPawnPopover();
     renderSessionBar();
     scheduleFit();
   }
@@ -7892,10 +7832,9 @@
     void turnBanner.offsetWidth;
     turnBannerTitle.textContent = `${playerLabel(player)}'s turn`;
     const bannerParts = [
-      `${CONFIG.rules.manoeuvresPerTurn} ${pluralize(
-        CONFIG.rules.manoeuvresPerTurn,
-        "manoeuvre"
-      )}`
+      `${CONFIG.rules.movesPerTurn} ${pluralize(CONFIG.rules.movesPerTurn, "move")}`,
+      `${CONFIG.rules.shiftsPerTurn} ${pluralize(CONFIG.rules.shiftsPerTurn, "shift")}`,
+      `${CONFIG.rules.actionsPerTurn} ${pluralize(CONFIG.rules.actionsPerTurn, "action")}`
     ];
     if (playContext.kind === "online") {
       bannerParts.push(player === playContext.side ? "Your move" : "Opponent's move");
@@ -7944,8 +7883,8 @@
     );
     const math = make("span", "combat-math");
     math.appendChild(make("strong", "combat-raw", String(report.chargesBefore)));
-    if (report.empowerBonus > 0) {
-      math.appendChild(make("span", "combat-bonus", `+ ${report.empowerBonus} empower`));
+    if (report.powerBonus > 0) {
+      math.appendChild(make("span", "combat-bonus", `+ ${report.powerBonus} AP`));
     }
     math.appendChild(make("span", "combat-total", String(report.power)));
     row.append(swatch, roleName, math);
@@ -7955,7 +7894,7 @@
     const wrapper = make("div", "combat-toast");
     const kicker = make("div", "toast-kicker");
     const kickerIcon = make("span", "toast-kicker-icon");
-    kickerIcon.innerHTML = TOKEN_ICONS.attack;
+    kickerIcon.innerHTML = ACTION_ICONS.attack;
     kickerIcon.setAttribute("aria-hidden", "true");
     kicker.append(kickerIcon, make("span", "", "Combat result"));
     wrapper.appendChild(kicker);
@@ -7966,13 +7905,7 @@
     );
     wrapper.appendChild(rows);
     const result = make("div", "combat-result");
-    const describeSide = (role, side, damage) => {
-      const label = `${playerLabel(side.owner)} ${role}`;
-      if (damage <= 0) return `${label} takes no damage`;
-      if (side.destroyed) return `${label} takes ${damage} damage and is destroyed`;
-      return `${label} takes ${damage} damage \u2192 ${side.chargesAfter} left`;
-    };
-    result.textContent = `${describeSide("attacker", report.attacker, report.damageToAttacker)} \xB7 ${describeSide(
+    result.textContent = `${describeCombatSide("attacker", report.attacker, report.damageToAttacker)} \xB7 ${describeCombatSide(
       "defender",
       report.defender,
       report.damageToDefender
@@ -7983,8 +7916,14 @@
   function showCombatToast(report) {
     showToast(buildCombatToast(report), { kind: "combat", durationMs: CONFIG.ui.combatToastMs });
   }
+  function describeCombatSide(role, side, damage) {
+    const label = `${playerLabel(side.owner)} ${role}`;
+    if (damage <= 0) return `${label} takes no damage`;
+    if (side.destroyed) return `${label} takes ${damage} damage and is destroyed`;
+    return `${label} takes ${damage} damage \u2192 ${side.chargesAfter} left`;
+  }
   function syncInert() {
-    app.inert = popoverOpen || modalOpen;
+    app.inert = modalOpen;
   }
   function closePopover() {
     if (!popoverOpen) return;
@@ -7993,12 +7932,18 @@
     popoverContent.replaceChildren();
     syncInert();
   }
-  function openPopover(anchor, label, content) {
+  function openPopover(anchor, label, content, options = {}) {
     if (modalOpen) return;
     closePopover();
     popoverContent.replaceChildren(content);
     popover.setAttribute("aria-label", label);
     popoverLayer.hidden = false;
+    positionPopover(anchor, options);
+    popoverOpen = true;
+    syncInert();
+    popover.focus({ preventScroll: true });
+  }
+  function positionPopover(anchor, options = {}) {
     const menuWidth = popover.offsetWidth;
     const menuHeight = popover.offsetHeight;
     const viewportWidth = window.innerWidth;
@@ -8013,12 +7958,30 @@
     );
     let top = anchor.top - menuHeight - gap;
     let placement = "above";
-    if (top < margin) {
-      top = anchor.bottom + gap;
-      placement = "below";
-    }
-    if (top + menuHeight > viewportHeight - margin) {
-      top = Math.max(margin, viewportHeight - margin - menuHeight);
+    if (options.avoidBoard) {
+      const boardRect = board.getBoundingClientRect();
+      const aboveBoard = boardRect.top - gap - menuHeight;
+      const belowBoard = boardRect.bottom + gap;
+      if (aboveBoard >= margin) {
+        top = aboveBoard;
+        placement = "floating";
+      } else if (top >= margin && top + menuHeight <= boardRect.top) {
+        placement = "above";
+      } else if (belowBoard + menuHeight <= viewportHeight - margin) {
+        top = belowBoard;
+        placement = "floating";
+      } else {
+        top = Math.max(margin, Math.min(viewportHeight - margin - menuHeight, boardRect.top - gap - menuHeight));
+        placement = "floating";
+      }
+    } else {
+      if (top < margin) {
+        top = anchor.bottom + gap;
+        placement = "below";
+      }
+      if (top + menuHeight > viewportHeight - margin) {
+        top = Math.max(margin, viewportHeight - margin - menuHeight);
+      }
     }
     popover.style.left = `${Math.round(left)}px`;
     popover.style.top = `${Math.round(top)}px`;
@@ -8027,31 +7990,16 @@
       "--arrow-x",
       `${Math.round(clamp(anchorCenterX - left, 18, Math.max(18, menuWidth - 18)))}px`
     );
-    popoverOpen = true;
-    syncInert();
-    popover.focus({ preventScroll: true });
   }
   function buildPopoverContent(content) {
-    const wrapper = make("div", "menu");
+    const wrapper = make("div", content.compact ? "menu is-compact" : "menu");
     const header = make("div", "popover-head");
     const dot = make("span", `popover-dot player-${content.owner}`);
     dot.setAttribute("aria-hidden", "true");
     const title = make("span", "popover-title", content.title);
-    const meta = make(
-      "span",
-      `popover-meta${content.metaTone ? ` is-${content.metaTone}` : ""}`,
-      content.meta
-    );
+    const meta = make("span", "popover-meta", content.meta);
     header.append(dot, title, meta);
     wrapper.appendChild(header);
-    if (content.note) {
-      const note = make("div", "popover-note");
-      const noteIcon = make("span", "popover-note-icon");
-      noteIcon.innerHTML = TOKEN_ICONS.empower;
-      noteIcon.setAttribute("aria-hidden", "true");
-      note.append(noteIcon, make("span", "", content.note));
-      wrapper.appendChild(note);
-    }
     const list = make("div", "menu-list");
     for (const item of content.items) {
       const button = make("button", "menu-item");
@@ -8083,148 +8031,376 @@
   }
   function openPawnMenu(pawn, anchor) {
     const items = [];
-    const alignedTokens = getAlignedTokensForPawn(game, pawn.id, CONFIG).filter((token) => token.type !== "empower" && !token.consumed).sort((a, b) => tokenZoneOrder(a) - tokenZoneOrder(b));
-    for (const token of alignedTokens) {
-      const definition = CONFIG.tokens[token.type];
-      const preview = getActivationTargets(game, pawn.id, token.id, CONFIG);
-      if (!preview) continue;
-      let detail;
-      let disabled = false;
-      if (preview.effect === "charge") {
-        const gain = getChargeGain(pawn, CONFIG);
-        if (gain <= 0) {
-          disabled = true;
-          detail = `Already at max (${CONFIG.rules.maxPawnCharges} charges)`;
-        } else if (gain < CONFIG.rules.chargeTokenGain) {
-          detail = `Gain +${gain} ${pluralize(gain, "charge")} \xB7 max ${CONFIG.rules.maxPawnCharges}`;
-        } else {
-          detail = `Gain +${gain} ${pluralize(gain, "charge")}`;
-        }
-      } else if (preview.effect === "attack") {
-        if (preview.targetPawnIds.length === 0) {
-          disabled = true;
-          detail = "No adjacent enemy";
-        } else {
-          detail = "Attack an adjacent enemy";
-        }
-      } else {
-        const line = preview.axis ? lineName(preview.axis, tokenLineNumber(pawn, preview.axis)) : "the token's line";
-        if (pawn.charges < CONFIG.rules.splitMinCharges) {
-          disabled = true;
-          detail = `Needs ${CONFIG.rules.splitMinCharges}+ charges`;
-        } else if (preview.cells.length === 0) {
-          disabled = true;
-          detail = `No free adjacent cell in ${line}`;
-        } else {
-          detail = `Split along ${line}`;
-        }
-      }
+    const apTotal = totalApForPawn(pawn);
+    const costs = CONFIG.rules.actionCosts;
+    const actionUsed = game.actionsLeft <= 0;
+    const pushAction = (label, icon, disabledReason, availableDetail, onSelect) => {
       items.push({
-        icon: TOKEN_ICONS[token.type],
-        label: definition.name,
-        detail,
-        owner: token.owner,
-        disabled,
-        onSelect: () => {
-          if (preview.effect === "charge") {
-            performAction({ kind: "tokenActivate", pawnId: pawn.id, tokenId: token.id });
-          } else if (preview.effect === "split") {
-            mode = { kind: "tokenSplit", pawnId: pawn.id, tokenId: token.id };
-            render();
-          } else {
-            mode = { kind: "tokenAttack", pawnId: pawn.id, tokenId: token.id };
-            render();
-          }
-        }
+        icon,
+        label,
+        detail: disabledReason ?? availableDetail,
+        owner: pawn.owner,
+        disabled: disabledReason !== null,
+        onSelect
       });
-    }
-    const stepTargets = getRegularMoveTargets(game, pawn.id, CONFIG);
-    const stepDisabled = stepTargets.length === 0;
-    const stepDetail = stepDisabled ? "No legal pawn move" : "Any free cell in 8 directions \xB7 no charge cost";
-    items.push({
-      icon: ICONS.step,
-      label: "Move pawn",
-      detail: stepDetail,
-      owner: pawn.owner,
-      disabled: stepDisabled,
-      onSelect: () => {
-        mode = { kind: "pawnStep", pawnId: pawn.id };
+    };
+    let chargeReason = null;
+    if (actionUsed) chargeReason = "Action used";
+    else if (pawn.charges >= CONFIG.rules.maxPawnCharges) {
+      chargeReason = `Max ${CONFIG.rules.maxPawnCharges} charges`;
+    } else if (apTotal < costs.charge) chargeReason = `Needs ${costs.charge} AP`;
+    pushAction(
+      "Charge",
+      ACTION_ICONS.charge,
+      chargeReason,
+      `${costs.charge}+ AP \xB7 +${CONFIG.rules.chargeGainPerAp} ${pluralize(CONFIG.rules.chargeGainPerAp, "charge")}/AP`,
+      () => startSpend({ action: "charge", pawnId: pawn.id })
+    );
+    let attackReason = null;
+    if (actionUsed) attackReason = "Action used";
+    else if (getAdjacentEnemies(game, pawn.id).length === 0) attackReason = "No adjacent enemy";
+    else if (apTotal < costs.attack) attackReason = `Needs ${costs.attack} AP`;
+    pushAction(
+      "Attack",
+      ACTION_ICONS.attack,
+      attackReason,
+      `${costs.attack}+ AP \xB7 +${CONFIG.rules.attackBonusPerAp} power/extra`,
+      () => {
+        mode = { kind: "attackTarget", pawnId: pawn.id };
         render();
       }
-    });
-    const empowerBonus = getEmpowerBonus(game, pawn, CONFIG);
+    );
+    let splitReason = null;
+    if (actionUsed) splitReason = "Action used";
+    else if (pawn.charges < CONFIG.rules.splitMinCharges) {
+      splitReason = `Needs ${CONFIG.rules.splitMinCharges}+ charges`;
+    } else if (getSplitTargets(game, pawn.id, CONFIG).length === 0) {
+      splitReason = "No free cell";
+    } else if (apTotal < costs.split) splitReason = `Needs ${costs.split} AP`;
+    pushAction(
+      "Split",
+      ACTION_ICONS.split,
+      splitReason,
+      `${costs.split} AP \xB7 split charges`,
+      () => {
+        mode = { kind: "splitTarget", pawnId: pawn.id };
+        render();
+      }
+    );
     const content = buildPopoverContent({
       title: `${playerLabel(pawn.owner)} pawn`,
       meta: `${pawn.charges} ${pluralize(pawn.charges, "charge")}`,
       owner: pawn.owner,
-      note: empowerBonus > 0 ? `Empowered: +${empowerBonus} power in combat` : void 0,
+      compact: true,
       items
     });
     hideTurnBanner();
-    openPopover(anchor, `${playerLabel(pawn.owner)} pawn actions`, content);
+    openPopover(anchor, `${playerLabel(pawn.owner)} pawn actions`, content, {
+      avoidBoard: true
+    });
   }
-  function openTokenMenu(token, anchor) {
-    const definition = CONFIG.tokens[token.type];
-    const items = [];
-    if (token.consumed && token.type !== "empower") {
-      items.push({
-        icon: ICONS.flip,
-        label: "Flip",
-        detail: "Return to active face",
-        owner: token.owner,
-        onSelect: () => performAction({ kind: "tokenFlip", tokenId: token.id })
-      });
+  function actionTitle(action) {
+    if (action === "charge") return "Charge";
+    if (action === "attack") return "Attack";
+    return "Split";
+  }
+  function actionCost(action) {
+    if (action === "charge") return CONFIG.rules.actionCosts.charge;
+    if (action === "attack") return CONFIG.rules.actionCosts.attack;
+    return CONFIG.rules.actionCosts.split;
+  }
+  function spendTotal(current) {
+    return current.ap.row + current.ap.col;
+  }
+  function isSpendValid(current) {
+    const pawn = findPawn(game, current.pawnId);
+    if (!pawn) return false;
+    const access = getPawnApAccess(game, pawn, CONFIG);
+    if (!Number.isInteger(current.ap.row) || !Number.isInteger(current.ap.col) || current.ap.row < 0 || current.ap.col < 0 || current.ap.row > access.rowCount || current.ap.col > access.colCount) {
+      return false;
     }
-    const stepTargets = getTokenStepTargets(game, token.id, CONFIG);
-    items.push({
-      icon: ICONS.step,
-      label: "Move",
-      detail: stepTargets.length > 0 ? "One cell along its action line" : "No free adjacent action cell",
-      owner: token.owner,
-      disabled: stepTargets.length === 0,
-      onSelect: () => {
-        mode = { kind: "tokenStep", tokenId: token.id };
-        render();
-      }
-    });
-    const swapTargets = getSwapTargets(game, token.id);
-    items.push({
-      icon: ICONS.swap,
-      label: "Invert",
-      detail: swapTargets.length > 0 ? "Swap with another of your tokens" : "No other token placed",
-      owner: token.owner,
-      disabled: swapTargets.length === 0,
-      onSelect: () => {
-        mode = { kind: "tokenSwap", tokenId: token.id };
-        render();
-      }
-    });
-    const metaTone = token.consumed ? "consumed" : definition.passive ? "passive" : "active";
-    const meta = metaTone === "consumed" ? "Consumed" : metaTone === "passive" ? "Passive" : "Active";
-    let empowerNote;
-    if (token.type === "empower") {
-      const zone = getTokenZone(token, CONFIG);
-      const axis = zone ? getAlignedLineAxis(zone) : null;
-      const coords = tokenCoord(token);
-      if (axis && coords) {
-        const number = axis === "row" ? coords.row : coords.col;
-        const line = lineName(axis, number);
-        const preposition = axis === "row" ? "on" : "in";
-        empowerNote = `Own pawns ${preposition} ${line}: +${CONFIG.rules.empowerBonus} power in combat`;
-      }
+    const total = spendTotal(current);
+    if (current.action === "split") return total === CONFIG.rules.actionCosts.split;
+    return total >= actionCost(current.action);
+  }
+  function spendToMove(current) {
+    if (!isSpendValid(current)) return null;
+    const ap = { row: current.ap.row, col: current.ap.col };
+    if (current.action === "charge") {
+      return { kind: "charge", pawnId: current.pawnId, ap };
     }
-    const content = buildPopoverContent({
-      title: `${definition.name} token`,
-      meta,
-      metaTone,
-      owner: token.owner,
-      note: empowerNote,
-      items
-    });
+    if (current.action === "attack") {
+      if (!current.targetPawnId) return null;
+      return {
+        kind: "attack",
+        pawnId: current.pawnId,
+        targetPawnId: current.targetPawnId,
+        ap
+      };
+    }
+    if (!current.to) return null;
+    return { kind: "split", pawnId: current.pawnId, to: current.to, ap };
+  }
+  function startSpend(data) {
+    const pawn = findPawn(game, data.pawnId);
+    if (!pawn) return;
+    const cost = actionCost(data.action);
+    const ap = getDefaultApSpend(game, pawn, cost, CONFIG);
+    if (!ap) {
+      showToast(`Needs ${cost} AP in the pawn's row and column tracks.`, { kind: "error" });
+      return;
+    }
     hideTurnBanner();
-    openPopover(anchor, `${definition.name} token actions`, content);
+    mode = null;
+    closePopover();
+    spendState = { ...data, ap };
+    render();
+  }
+  function dismissSpend() {
+    if (spendState === null) return;
+    spendState = null;
+    closePopover();
+  }
+  function cancelSpend() {
+    if (!spendState) return;
+    dismissSpend();
+    render();
+  }
+  function confirmSpend() {
+    if (!spendState) return;
+    const move = spendToMove(spendState);
+    if (!move) {
+      showToast("Spend a valid amount of AP first.", { kind: "error" });
+      return;
+    }
+    dismissSpend();
+    performMove(move);
+  }
+  function adjustSpendAp(track, delta) {
+    const current = spendState;
+    if (!current) return;
+    const pawn = findPawn(game, current.pawnId);
+    if (!pawn) return;
+    const access = getPawnApAccess(game, pawn, CONFIG);
+    if (!canStepAp(current, access, track, delta)) return;
+    let row = current.ap.row;
+    let col = current.ap.col;
+    if (current.action === "split") {
+      if (track === "row") {
+        if (delta > 0) {
+          row += 1;
+          col -= 1;
+        } else {
+          row -= 1;
+          col += 1;
+        }
+      } else if (delta > 0) {
+        col += 1;
+        row -= 1;
+      } else {
+        col -= 1;
+        row += 1;
+      }
+    } else {
+      const min = actionCost(current.action);
+      const total = row + col;
+      if (track === "row") {
+        if (delta > 0) {
+          row += 1;
+        } else if (row > 0 && total - 1 >= min) {
+          row -= 1;
+        }
+      } else if (delta > 0) {
+        col += 1;
+      } else if (col > 0 && total - 1 >= min) {
+        col -= 1;
+      }
+    }
+    current.ap = { row, col };
+    refreshSpend();
+  }
+  function canStepAp(current, access, track, delta) {
+    const row = current.ap.row;
+    const col = current.ap.col;
+    if (current.action === "split") {
+      if (track === "row") {
+        return delta > 0 ? row < access.rowCount && col > 0 : row > 0 && col < access.colCount;
+      }
+      return delta > 0 ? col < access.colCount && row > 0 : col > 0 && row < access.rowCount;
+    }
+    const min = actionCost(current.action);
+    const total = row + col;
+    if (track === "row") {
+      return delta > 0 ? row < access.rowCount : row > 0 && total - 1 >= min;
+    }
+    return delta > 0 ? col < access.colCount : col > 0 && total - 1 >= min;
+  }
+  function refreshSpendControls() {
+    const current = spendState;
+    if (!current) return;
+    const pawn = findPawn(game, current.pawnId);
+    if (!pawn) return;
+    const access = getPawnApAccess(game, pawn, CONFIG);
+    for (const control of board.querySelectorAll(".ap-spend-control")) {
+      const axis = control.dataset.spendAxis;
+      if (axis !== "row" && axis !== "col") continue;
+      const selected = current.ap[axis];
+      const max = axis === "row" ? access.rowCount : access.colCount;
+      const selectedEl = control.querySelector(".ap-spend-selected");
+      const maxEl = control.querySelector(".ap-spend-max");
+      const readout = control.querySelector(".ap-spend-readout");
+      if (selectedEl) selectedEl.textContent = String(selected);
+      if (maxEl) maxEl.textContent = `/${max}`;
+      readout?.setAttribute("aria-label", spendReadoutLabel(axis, selected, max));
+      for (const button of control.querySelectorAll(".ap-step-btn[data-spend-step]")) {
+        const delta = Number(button.dataset.spendStep);
+        if (!Number.isFinite(delta)) continue;
+        button.disabled = !canStepAp(current, access, axis, delta);
+        button.setAttribute("aria-label", spendStepLabel(axis, delta, selected, max));
+      }
+    }
+  }
+  function refreshSpend() {
+    if (!spendState) return;
+    refreshSpendControls();
+    syncSpendPopover();
+  }
+  function buildSpendPreview(current, pawn, total) {
+    const preview = make("div", "spend-preview");
+    if (current.action === "charge") {
+      const gain = getChargeGainForAp(pawn, total, CONFIG);
+      const after = Math.min(pawn.charges + gain, CONFIG.rules.maxPawnCharges);
+      preview.append(
+        make("div", "preview-kicker", "Charge preview"),
+        make("div", "preview-big", `${pawn.charges} \u2192 ${after} charges`),
+        make(
+          "p",
+          "preview-detail",
+          `${total} AP \xB7 +${gain} ${pluralize(gain, "charge")}${pawn.charges + gain > CONFIG.rules.maxPawnCharges ? ` (capped at ${CONFIG.rules.maxPawnCharges})` : ""}`
+        )
+      );
+      return preview;
+    }
+    if (current.action === "split") {
+      const half = Math.floor(pawn.charges / 2);
+      const original = pawn.charges - half;
+      const target2 = current.to;
+      preview.append(
+        make("div", "preview-kicker", "Split preview"),
+        make("div", "preview-big", `${pawn.charges} \u2192 ${original} + ${half} charges`),
+        make(
+          "p",
+          "preview-detail",
+          `${total} AP \xB7 new pawn at row ${target2?.row ?? "?"}, column ${target2?.col ?? "?"}`
+        )
+      );
+      return preview;
+    }
+    const target = current.targetPawnId ? findPawn(game, current.targetPawnId) : void 0;
+    const attack = current.targetPawnId ? previewAttack(game, pawn.id, current.targetPawnId, total, CONFIG) : null;
+    preview.appendChild(make("div", "preview-kicker", "Combat preview"));
+    if (!target || !attack) {
+      preview.appendChild(make("p", "preview-detail", "Choose an adjacent enemy target."));
+      return preview;
+    }
+    const attackerReport = {
+      id: pawn.id,
+      owner: pawn.owner,
+      chargesBefore: pawn.charges,
+      powerBonus: attack.powerBonus,
+      power: attack.attackerPower,
+      chargesAfter: attack.attackerChargesAfter,
+      destroyed: attack.attackerDestroyed
+    };
+    const defenderReport = {
+      id: target.id,
+      owner: target.owner,
+      chargesBefore: target.charges,
+      powerBonus: 0,
+      power: attack.defenderPower,
+      chargesAfter: attack.defenderChargesAfter,
+      destroyed: attack.defenderDestroyed
+    };
+    const rows = make("div", "combat-rows");
+    rows.append(
+      buildCombatRow("attacker", attackerReport),
+      buildCombatRow("defender", defenderReport)
+    );
+    preview.append(
+      rows,
+      make(
+        "p",
+        "preview-detail",
+        `${describeCombatSide("attacker", attackerReport, attack.damageToAttacker)} \xB7 ${describeCombatSide(
+          "defender",
+          defenderReport,
+          attack.damageToDefender
+        )}`
+      )
+    );
+    return preview;
+  }
+  function buildSpendPanel(current) {
+    const pawn = findPawn(game, current.pawnId);
+    const panel = make("div", "spend-panel");
+    if (!pawn) return panel;
+    const total = spendTotal(current);
+    const valid = isSpendValid(current);
+    const titleText = actionTitle(current.action);
+    const header = make("div", "spend-head");
+    const icon = make("span", `spend-icon player-${pawn.owner}`);
+    icon.innerHTML = ACTION_ICONS[current.action];
+    icon.setAttribute("aria-hidden", "true");
+    const heading = make("div", "spend-heading");
+    heading.append(
+      make("span", "spend-title", titleText),
+      make("span", "spend-subtitle", `${total} AP selected`)
+    );
+    header.append(icon, heading);
+    panel.appendChild(header);
+    panel.appendChild(buildSpendPreview(current, pawn, total));
+    const actions = make("div", "spend-actions");
+    const cancel = make("button", "btn btn-secondary spend-cancel", "Cancel");
+    cancel.type = "button";
+    cancel.addEventListener("click", cancelSpend);
+    const confirm = make("button", "btn btn-primary spend-confirm", `Confirm \xB7 ${total} AP`);
+    confirm.type = "button";
+    confirm.disabled = !valid;
+    confirm.addEventListener("click", confirmSpend);
+    actions.append(cancel, confirm);
+    panel.appendChild(actions);
+    return panel;
+  }
+  function spendAnchorRect() {
+    const rect = board.getBoundingClientRect();
+    return new DOMRect(rect.left + rect.width / 2, rect.top, 0, 0);
+  }
+  function syncSpendPopover() {
+    const current = spendState;
+    if (!current) return;
+    const pawn = findPawn(game, current.pawnId);
+    if (!pawn || modalOpen || scoringActive || game.winner !== null) {
+      closePopover();
+      return;
+    }
+    const panel = buildSpendPanel(current);
+    const label = `${actionTitle(current.action)} \u2014 spend AP`;
+    if (popoverOpen && popoverContent.querySelector(".spend-panel")) {
+      popoverContent.replaceChildren(panel);
+      popover.setAttribute("aria-label", label);
+      positionPopover(spendAnchorRect(), { avoidBoard: true });
+      return;
+    }
+    openPopover(spendAnchorRect(), label, panel, { avoidBoard: true });
+    const firstStep = board.querySelector(".ap-step-btn:not(:disabled)");
+    if (firstStep) {
+      firstStep.focus({ preventScroll: true });
+    } else {
+      popover.querySelector(".spend-confirm:not(:disabled)")?.focus({ preventScroll: true });
+    }
   }
   function openModal(content, options) {
+    if (spendState !== null) dismissSpend();
     closePopover();
     clearToast();
     hideTurnBanner();
@@ -8253,7 +8429,7 @@
   function openResetConfirm() {
     if (modalOpen) return;
     const guestReset = isGuest();
-    const resetCopy = guestReset ? "This asks the host to reset the board, hands and undo history for both players." : playContext.kind === "online" ? "The board, hands and undo history will be reset for both players." : "The board, hands and undo history will be reset to the initial setup.";
+    const resetCopy = guestReset ? "This asks the host to reset the board, AP tracks and undo history for both players." : playContext.kind === "online" ? "The board, AP tracks and undo history will be reset for both players." : "The board, AP tracks and undo history will be reset to the initial setup.";
     const content = make("div", "modal-content");
     content.append(
       make("span", "modal-kicker", "Restart match"),
@@ -8296,7 +8472,7 @@
     const titleText = isDraw ? scoreTieDraw ? "Draw" : "Stalemate" : solo !== null ? humanWon ? "You win" : `${AI_CONFIG.label} wins` : `${playerLabel(winner)} wins`;
     const kickerText = isDraw ? "Draw" : "Game over";
     const title = make("h2", `modal-title${isDraw ? "" : ` player-${winner}`}`, titleText);
-    const text = isDraw ? !topAlive && !bottomAlive ? "Both armies were destroyed." : scoreTieDraw ? `Scores are level at ${game.scores.top}.` : `No legal manoeuvre remains for ${playerLabel(otherPlayer(game.currentPlayer))}.` : bothAlive ? solo !== null ? humanWon ? `You reached ${game.scores[winner]} points.` : `${AI_CONFIG.label} reached ${game.scores[winner]} points.` : `${playerLabel(winner)} reached ${game.scores[winner]} points.` : solo !== null ? humanWon ? `${AI_CONFIG.label} has no pawns left.` : "You have no pawns left." : `${playerLabel(otherPlayer(winner))} has no pawns left.`;
+    const text = isDraw ? !topAlive && !bottomAlive ? "Both armies were destroyed." : scoreTieDraw ? `Scores are level at ${game.scores.top}.` : `No legal move remains for ${playerLabel(otherPlayer(game.currentPlayer))}.` : bothAlive ? solo !== null ? humanWon ? `You reached ${game.scores[winner]} points.` : `${AI_CONFIG.label} reached ${game.scores[winner]} points.` : `${playerLabel(winner)} reached ${game.scores[winner]} points.` : solo !== null ? humanWon ? `${AI_CONFIG.label} has no pawns left.` : "You have no pawns left." : `${playerLabel(otherPlayer(winner))} has no pawns left.`;
     content.append(
       emblem,
       make("span", "modal-kicker", kickerText),
@@ -8307,7 +8483,7 @@
     actions.appendChild(makeButton("btn btn-primary", "Play again", () => resetGame()));
     if (hasUndoAvailable()) {
       actions.appendChild(
-        makeButton("btn btn-secondary", "Undo last manoeuvre", () => undoLast())
+        makeButton("btn btn-secondary", "Undo last move", () => undoLast())
       );
     }
     actions.appendChild(
@@ -8525,6 +8701,7 @@
     mode = null;
     playContext = { kind: "local" };
     closePopover();
+    dismissSpend();
     closeModal();
     clearToast();
     hideTurnBanner();
@@ -8533,6 +8710,7 @@
     cancelScoringAnimation();
     clearInviteQuery();
     render();
+    animateOpeningApSpawn();
     showTurnBanner(game.currentPlayer);
   }
   function startSoloGame() {
@@ -8547,6 +8725,7 @@
       computerSide: otherPlayer(SOLO_HUMAN_SIDE)
     };
     closePopover();
+    dismissSpend();
     closeModal();
     clearToast();
     hideTurnBanner();
@@ -8555,6 +8734,7 @@
     cancelScoringAnimation();
     clearInviteQuery();
     render();
+    animateOpeningApSpawn();
     showTurnBanner(game.currentPlayer);
     scheduleComputerMoveIfNeeded();
   }
@@ -8609,6 +8789,7 @@
     pendingHost = null;
     cancelComputerMove();
     closePopover();
+    dismissSpend();
     closeModal();
     clearToast();
     hideTurnBanner();
@@ -8634,11 +8815,13 @@
     });
     clearInviteQuery();
     render();
+    animateOpeningApSpawn();
     showTurnBanner(game.currentPlayer);
   }
   function startGuestSession(link, welcome) {
     cancelComputerMove();
     closePopover();
+    dismissSpend();
     closeModal();
     clearToast();
     hideTurnBanner();
@@ -8784,6 +8967,7 @@
       }
     }
     closePopover();
+    dismissSpend();
     closeModal();
     clearToast();
     hideTurnBanner();
@@ -8827,7 +9011,7 @@
     if (!isHost()) return;
     switch (message.t) {
       case "action":
-        performAction(message.action, { fromRemote: true });
+        performMove(message.action, { fromRemote: true });
         break;
       case "undo":
         if (history.length === 0) broadcastHostState({ kind: "sync" });
@@ -8857,6 +9041,7 @@
       const before = game;
       closePopover();
       closeModal();
+      dismissSpend();
       clearToast();
       hideTurnBanner();
       mode = null;
@@ -8881,6 +9066,9 @@
         });
       }
       render();
+      if (effect.events.some((event) => event.type === "turnStarted")) {
+        animateTurnStartAp(before, message.state);
+      }
       if (animateScoring && scoringEvent) {
         if (effect.combat) showCombatToast(effect.combat);
       } else {
@@ -8891,13 +9079,14 @@
     game = message.state;
     cancelScoringAnimation();
     closePopover();
+    dismissSpend();
     hideTurnBanner();
     mode = null;
     if (effect.kind === "undo") {
       closeModal();
       clearToast();
       render();
-      showToast("Manoeuvre undone.", { kind: "info" });
+      showToast("Move undone.", { kind: "info" });
     } else if (effect.kind === "reset") {
       closeModal();
       clearToast();
@@ -8911,20 +9100,12 @@
     const turnStarted = result.events.find(
       (event) => event.type === "turnStarted"
     );
-    const autoPassed = result.events.find(
-      (event) => event.type === "autoPassed"
-    );
     if (result.state.winner !== null) {
       openGameOverModal(result.state.winner);
       return;
     }
     if (!options.skipCombatToast && result.combat) {
       showCombatToast(result.combat);
-    } else if (autoPassed) {
-      showToast(
-        `${playerLabel(autoPassed.player)} has no legal manoeuvres left \u2014 turn skipped.`,
-        { kind: "info", durationMs: CONFIG.ui.toastMs + 500 }
-      );
     }
     if (turnStarted) showTurnBanner(turnStarted.player);
   }
@@ -8932,80 +9113,52 @@
     const fromCells = /* @__PURE__ */ new Set();
     const toCells = /* @__PURE__ */ new Set();
     const slides = [];
-    let description = "Computer made a manoeuvre.";
-    const addTokenCell = (token, cells) => {
-      const coord = token ? tokenCoord(token) : null;
-      if (coord) cells.add(coordKey(coord));
-    };
+    let description = "Computer made a move.";
     switch (action.kind) {
-      case "pawnMove": {
+      case "move": {
         const pawn = findPawn(before, action.pawnId);
         if (pawn) {
           const fromKey = coordKey(pawn);
           fromCells.add(fromKey);
-          slides.push({ pieceId: pawn.id, kind: "pawn", fromKey });
+          slides.push({ pieceId: pawn.id, kind: "pawn", fromKey, toKey: coordKey(action.to) });
         }
         toCells.add(coordKey(action.to));
         description = "Computer moved a pawn.";
         break;
       }
-      case "tokenActivate": {
+      case "shift": {
+        const fromKey = coordKey(action.from);
+        const toKey = coordKey(action.to);
+        fromCells.add(fromKey);
+        toCells.add(toKey);
+        slides.push({ kind: "ap", fromKey, toKey });
+        description = "Computer shifted an AP stack.";
+        break;
+      }
+      case "charge": {
+        const pawn = findPawn(before, action.pawnId) ?? findPawn(after, action.pawnId);
+        if (pawn) toCells.add(coordKey(pawn));
+        const total = action.ap.row + action.ap.col;
+        description = `Computer charged a pawn (${total} AP).`;
+        break;
+      }
+      case "attack": {
         const pawn = findPawn(before, action.pawnId);
-        const token = findToken(before, action.tokenId);
-        const tokenName = token ? CONFIG.tokens[token.type].name : "";
-        if (pawn) fromCells.add(coordKey(pawn));
-        addTokenCell(token, toCells);
-        if (token?.type === "charge") {
-          description = "Computer used Charge on a pawn.";
-        } else if (token?.type === "split") {
-          if (action.to) toCells.add(coordKey(action.to));
-          description = "Computer split a pawn.";
-        } else if (token?.type === "attack") {
-          const target = (action.targetPawnId ? findPawn(before, action.targetPawnId) : void 0) ?? (action.targetPawnId ? findPawn(after, action.targetPawnId) : void 0);
-          if (target) toCells.add(coordKey(target));
-          description = "Computer attacked with a pawn.";
-        } else {
-          description = tokenName ? `Computer used ${tokenName}.` : "Computer activated a token.";
-        }
+        if (pawn) toCells.add(coordKey(pawn));
+        const target = findPawn(before, action.targetPawnId) ?? findPawn(after, action.targetPawnId);
+        if (target) toCells.add(coordKey(target));
+        description = "Computer attacked with a pawn.";
         break;
       }
-      case "tokenPlace": {
-        const token = findToken(before, action.tokenId) ?? findToken(after, action.tokenId);
-        const tokenName = token ? CONFIG.tokens[token.type].name : "";
+      case "split": {
+        const pawn = findPawn(before, action.pawnId);
+        if (pawn) toCells.add(coordKey(pawn));
         toCells.add(coordKey(action.to));
-        description = tokenName ? `Computer placed ${articleFor(tokenName)} ${tokenName} token.` : "Computer placed a token.";
+        description = "Computer split a pawn.";
         break;
       }
-      case "tokenStep": {
-        const token = findToken(before, action.tokenId);
-        const coord = token ? tokenCoord(token) : null;
-        if (token && coord) {
-          const fromKey = coordKey(coord);
-          fromCells.add(fromKey);
-          slides.push({ pieceId: token.id, kind: "token", fromKey });
-        }
-        toCells.add(coordKey(action.to));
-        const tokenName = token ? CONFIG.tokens[token.type].name : "";
-        description = tokenName ? `Computer moved ${articleFor(tokenName)} ${tokenName} token.` : "Computer moved a token.";
-        break;
-      }
-      case "tokenFlip": {
-        const token = findToken(before, action.tokenId) ?? findToken(after, action.tokenId);
-        addTokenCell(token, toCells);
-        const tokenName = token ? CONFIG.tokens[token.type].name : "";
-        description = tokenName ? `Computer flipped ${articleFor(tokenName)} ${tokenName} token.` : "Computer flipped a token.";
-        break;
-      }
-      case "tokenSwap": {
-        for (const tokenId of [action.tokenId, action.withTokenId]) {
-          const token = findToken(before, tokenId);
-          const coord = token ? tokenCoord(token) : null;
-          if (!token || !coord) continue;
-          const fromKey = coordKey(coord);
-          toCells.add(fromKey);
-          slides.push({ pieceId: token.id, kind: "token", fromKey });
-        }
-        description = "Computer inverted two tokens.";
+      case "endTurn": {
+        description = "Computer ended its turn.";
         break;
       }
     }
@@ -9031,14 +9184,18 @@
     if (highlight.slides.length === 0) return;
     if (window.matchMedia("(prefers-reduced-motion: reduce)").matches) return;
     for (const slide of highlight.slides) {
-      const pieceSelector = slide.kind === "pawn" ? ".pawn" : ".action-token";
-      const piece = board.querySelector(
-        `${pieceSelector}[data-piece-id="${slide.pieceId}"]`
-      );
       const fromCell = board.querySelector(
         `.cell[data-cell-key="${slide.fromKey}"]`
       );
-      const toCell = piece?.closest(".cell") ?? null;
+      const toCell = board.querySelector(
+        `.cell[data-cell-key="${slide.toKey}"]`
+      );
+      let piece = null;
+      if (slide.kind === "pawn") {
+        piece = slide.pieceId ? board.querySelector(`.pawn[data-piece-id="${slide.pieceId}"]`) : toCell?.querySelector(".pawn") ?? null;
+      } else {
+        piece = toCell?.querySelector(".ap-stack") ?? null;
+      }
       if (!piece || !fromCell || !toCell) continue;
       if (typeof piece.animate !== "function") continue;
       const dx = fromCell.offsetLeft - toCell.offsetLeft;
@@ -9049,6 +9206,98 @@
         { duration: 280, easing: "cubic-bezier(0.22, 0.8, 0.3, 1)" }
       );
     }
+  }
+  function animateTurnStartAp(before, after) {
+    if (window.matchMedia("(prefers-reduced-motion: reduce)").matches) return;
+    const player = after.currentPlayer;
+    if (before.currentPlayer === player) return;
+    const spawnTotal = Math.max(0, Math.floor(CONFIG.rules.apSpawnPerTurn));
+    const spawnByAxis = {
+      row: Math.ceil(spawnTotal / 2),
+      col: Math.floor(spawnTotal / 2)
+    };
+    for (const old of before.apStacks) {
+      if (old.owner !== player) continue;
+      const position = getTrackPosition(old, CONFIG);
+      if (!position) continue;
+      const oldCell = board.querySelector(
+        `.cell[data-cell-key="${coordKey(old)}"]`
+      );
+      if (!oldCell) continue;
+      const cells = getApTrackCells(player, position.axis, CONFIG);
+      const nextIndex = position.index + 1;
+      if (nextIndex < cells.length) {
+        const destination = cells[nextIndex];
+        if (!destination) continue;
+        const destCell = board.querySelector(
+          `.cell[data-cell-key="${coordKey(destination)}"]`
+        );
+        const piece = destCell?.querySelector(".ap-stack");
+        if (!destCell || !piece || typeof piece.animate !== "function") continue;
+        const dx = oldCell.offsetLeft - destCell.offsetLeft;
+        const dy = oldCell.offsetTop - destCell.offsetTop;
+        if (dx === 0 && dy === 0) continue;
+        piece.animate(
+          [{ translate: `${dx}px ${dy}px` }, { translate: "0px 0px" }],
+          {
+            duration: Math.max(0, CONFIG.ui.apShiftSlideMs),
+            easing: "cubic-bezier(0.22, 0.8, 0.3, 1)"
+          }
+        );
+      } else {
+        const ghost = makeApStackElement(
+          { owner: old.owner, row: old.row, col: old.col, count: old.count },
+          true
+        );
+        ghost.classList.add("is-expiring-ghost");
+        oldCell.appendChild(ghost);
+        const duration = Math.max(0, CONFIG.ui.apExpireFadeMs);
+        if (typeof ghost.animate === "function") {
+          const animation = ghost.animate(
+            [{ opacity: 1 }, { opacity: 0 }],
+            { duration, easing: "ease-in", fill: "forwards" }
+          );
+          animation.addEventListener("finish", () => ghost.remove());
+          window.setTimeout(() => ghost.remove(), duration + 120);
+        } else {
+          ghost.remove();
+        }
+      }
+    }
+    for (const axis of ["row", "col"]) {
+      if ((spawnByAxis[axis] ?? 0) <= 0) continue;
+      const first = getApTrackCells(player, axis, CONFIG)[0];
+      if (!first) continue;
+      const destCell = board.querySelector(
+        `.cell[data-cell-key="${coordKey(first)}"]`
+      );
+      const piece = destCell?.querySelector(".ap-stack");
+      const generator = board.querySelector(
+        `.generator[data-generator="${player}"]`
+      );
+      if (!destCell || !piece || !generator || typeof piece.animate !== "function") continue;
+      const dx = generator.offsetLeft - destCell.offsetLeft;
+      const dy = generator.offsetTop - destCell.offsetTop;
+      piece.animate(
+        [
+          { translate: `${dx}px ${dy}px`, scale: "0.2", opacity: 0.15 },
+          { translate: "0px 0px", scale: "1", opacity: 1 }
+        ],
+        {
+          duration: Math.max(0, CONFIG.ui.apSpawnPopMs),
+          easing: "cubic-bezier(0.2, 0.9, 0.3, 1.15)"
+        }
+      );
+    }
+  }
+  function animateOpeningApSpawn() {
+    if (game.winner !== null) return;
+    const before = {
+      ...game,
+      currentPlayer: otherPlayer(game.currentPlayer),
+      apStacks: []
+    };
+    animateTurnStartAp(before, game);
   }
   function cancelComputerMove() {
     if (computerTimer !== void 0) {
@@ -9092,11 +9341,11 @@
         render();
         return;
       }
-      performAction(result.move, { fromComputer: true });
+      performMove(result.move, { fromComputer: true });
     };
     computerTimer = window.setTimeout(run, delayMs);
   }
-  function performAction(action, options = {}) {
+  function performMove(action, options = {}) {
     const fromRemote = options.fromRemote === true;
     const fromComputer = options.fromComputer === true;
     const context = playContext;
@@ -9114,6 +9363,7 @@
       if (context.kind === "online" && context.role === "guest") {
         waitingForHost = true;
         closePopover();
+        dismissSpend();
         clearToast();
         hideTurnBanner();
         mode = null;
@@ -9123,7 +9373,7 @@
       }
     }
     const before = game;
-    const result = applyAction(game, action, CONFIG);
+    const result = applyMove(game, action, CONFIG);
     if (!result.ok) {
       if (fromRemote) {
         if (context.kind === "online" && context.role === "host") {
@@ -9143,6 +9393,7 @@
       return;
     }
     closePopover();
+    if (spendState) dismissSpend();
     if (fromRemote) closeModal();
     const keepCombatToast = fromComputer && toastHost.querySelector(".toast-combat") !== null;
     if (!keepCombatToast) clearToast();
@@ -9187,10 +9438,12 @@
       });
     }
     render();
+    if (result.events.some((event) => event.type === "turnStarted")) {
+      animateTurnStartAp(before, result.state);
+    }
     broadcastHostState({ kind: "action", events: result.events, combat: result.combat });
     if (shownComputerMove) {
-      const autoPassed = result.events.some((event) => event.type === "autoPassed");
-      if (result.combat === null && !autoPassed && toastHost.childElementCount === 0) {
+      if (result.combat === null && toastHost.childElementCount === 0) {
         showToast(shownComputerMove.description, {
           kind: "info",
           durationMs: CONFIG.ui.computerMoveHighlightMs
@@ -9212,6 +9465,7 @@
       if (waitingForHost) return;
       waitingForHost = true;
       closePopover();
+      dismissSpend();
       closeModal();
       clearToast();
       hideTurnBanner();
@@ -9222,6 +9476,7 @@
     }
     cancelComputerMove();
     closePopover();
+    dismissSpend();
     closeModal();
     clearToast();
     hideTurnBanner();
@@ -9232,6 +9487,7 @@
     game = createInitialState(CONFIG);
     cancelScoringAnimation();
     render();
+    animateOpeningApSpawn();
     showTurnBanner(game.currentPlayer);
     broadcastHostState({ kind: "reset" });
     scheduleComputerMoveIfNeeded();
@@ -9243,6 +9499,7 @@
       if (waitingForHost || !onlineCanUndo) return;
       waitingForHost = true;
       closePopover();
+      dismissSpend();
       closeModal();
       clearToast();
       hideTurnBanner();
@@ -9255,11 +9512,12 @@
       cancelComputerMove();
       if (history.length === 0) return;
       let previous2 = history.pop();
-      while (history.length > 0 && previous2 !== void 0 && !(previous2.currentPlayer === context.humanSide && previous2.manoeuvresLeft === CONFIG.rules.manoeuvresPerTurn && previous2.winner === null)) {
+      while (history.length > 0 && previous2 !== void 0 && !(previous2.currentPlayer === context.humanSide && previous2.movesLeft === CONFIG.rules.movesPerTurn && previous2.shiftsLeft === CONFIG.rules.shiftsPerTurn && previous2.actionsLeft === CONFIG.rules.actionsPerTurn && previous2.winner === null)) {
         previous2 = history.pop();
       }
       if (!previous2) return;
       closePopover();
+      dismissSpend();
       closeModal();
       clearToast();
       hideTurnBanner();
@@ -9274,6 +9532,7 @@
     const previous = history.pop();
     if (!previous) return;
     closePopover();
+    dismissSpend();
     closeModal();
     clearToast();
     hideTurnBanner();
@@ -9281,11 +9540,12 @@
     game = previous;
     cancelScoringAnimation();
     render();
-    showToast("Manoeuvre undone.", { kind: "info" });
+    showToast("Move undone.", { kind: "info" });
     broadcastHostState({ kind: "undo" });
   }
   function cancelMode() {
-    if (mode === null || scoringActive) return;
+    if (mode === null && spendState === null || scoringActive) return;
+    if (spendState !== null) dismissSpend();
     mode = null;
     hideTurnBanner();
     render();
@@ -9293,49 +9553,45 @@
   function rejectTarget() {
     showToast("Choose a highlighted option.", { kind: "error" });
   }
-  function selectHandToken(token) {
-    if (modalOpen || scoringActive || game.winner !== null) return;
-    if (playContext.kind === "online" && (playContext.side !== game.currentPlayer || waitingForHost)) {
+  function selectPawn(pawn) {
+    if (!canActNow()) return;
+    if (pawn.owner !== game.currentPlayer) {
+      showToast(`That pawn belongs to ${playerLabel(pawn.owner)}.`, { kind: "error" });
       return;
     }
-    if (playContext.kind === "solo" && (playContext.humanSide !== game.currentPlayer || computerThinking)) {
+    if (mode?.kind === "pawn" && mode.pawnId === pawn.id) {
+      cancelMode();
       return;
     }
-    if (token.owner !== game.currentPlayer) return;
     hideTurnBanner();
-    if (mode?.kind === "tokenPlace" && mode.tokenId === token.id) {
-      mode = null;
-      render();
-      return;
-    }
-    const cells = getPlacementCells(game, token.id, CONFIG);
-    if (cells.length === 0) {
-      showToast("There is no empty action cell for this token.", { kind: "error" });
-      return;
-    }
     closePopover();
-    mode = { kind: "tokenPlace", tokenId: token.id };
+    mode = { kind: "pawn", pawnId: pawn.id };
     render();
   }
-  function handleHandClick(event) {
-    const target = event.target;
-    if (!(target instanceof Element) || modalOpen || scoringActive || game.winner !== null) return;
-    if (playContext.kind === "online" && (playContext.side !== game.currentPlayer || waitingForHost)) {
+  function selectApStack(coord, stack) {
+    if (!canActNow()) return;
+    if (stack.owner !== game.currentPlayer) {
+      showToast(`That AP stack belongs to ${playerLabel(stack.owner)}.`, { kind: "error" });
       return;
     }
-    if (playContext.kind === "solo" && (playContext.humanSide !== game.currentPlayer || computerThinking)) {
+    if (game.shiftsLeft <= 0) {
+      showToast("You already shifted an AP stack this turn.", { kind: "info" });
       return;
     }
-    const button = target.closest(".hand-token");
-    if (!button || button.disabled) return;
-    const tokenId = button.dataset.tokenId;
-    if (!tokenId) return;
-    const token = findToken(game, tokenId);
-    if (token) selectHandToken(token);
+    if (mode?.kind === "apShift" && mode.from.row === coord.row && mode.from.col === coord.col) {
+      cancelMode();
+      return;
+    }
+    hideTurnBanner();
+    closePopover();
+    mode = { kind: "apShift", from: coord };
+    render();
   }
   function handleBoardClick(event) {
     const target = event.target;
-    if (!(target instanceof Element) || modalOpen || scoringActive || game.winner !== null) return;
+    if (!(target instanceof Element) || modalOpen || scoringActive || game.winner !== null || spendState !== null) {
+      return;
+    }
     if (playContext.kind === "online") {
       if (playContext.side !== game.currentPlayer) {
         showToast(`Waiting for ${playerLabel(game.currentPlayer)}\u2026`, { kind: "info" });
@@ -9355,66 +9611,87 @@
     const coord = { row, col };
     const key = coordKey(coord);
     const clickedPawn = getPawnAt(game, row, col);
-    const clickedToken = getTokenAt(game, row, col);
+    const clickedStack = getApStackAt(game, coord);
     if (mode) {
       const view = buildModeView(mode);
       switch (mode.kind) {
-        case "pawnStep":
+        case "pawn": {
           if (view.targetCells.has(key)) {
-            performAction({ kind: "pawnMove", pawnId: mode.pawnId, to: coord });
-          } else {
-            rejectTarget();
+            performMove({ kind: "move", pawnId: mode.pawnId, to: coord });
+            return;
           }
+          if (view.apCells.has(key) && !clickedStack) {
+            showToast("There is no AP in that track cell.", { kind: "info" });
+            return;
+          }
+          if (clickedPawn) {
+            if (clickedPawn.owner !== game.currentPlayer) {
+              showToast(`That pawn belongs to ${playerLabel(clickedPawn.owner)}.`, { kind: "error" });
+              return;
+            }
+            selectPawn(clickedPawn);
+            return;
+          }
+          if (clickedStack) {
+            if (clickedStack.owner !== game.currentPlayer) {
+              showToast(`That AP stack belongs to ${playerLabel(clickedStack.owner)}.`, {
+                kind: "error"
+              });
+              return;
+            }
+            selectApStack(coord, clickedStack);
+            return;
+          }
+          cancelMode();
           return;
-        case "tokenSplit":
+        }
+        case "apShift": {
           if (view.targetCells.has(key)) {
-            performAction({
-              kind: "tokenActivate",
+            performMove({ kind: "shift", from: mode.from, to: coord });
+            return;
+          }
+          if (view.blockedCells.has(key)) {
+            showToast(
+              `That cell cannot hold the stack (max ${CONFIG.rules.apStackCap} AP).`,
+              { kind: "error" }
+            );
+            return;
+          }
+          if (clickedStack) {
+            selectApStack(coord, clickedStack);
+            return;
+          }
+          cancelMode();
+          return;
+        }
+        case "attackTarget": {
+          if (clickedPawn && clickedPawn.owner !== game.currentPlayer && view.targetCells.has(key)) {
+            startSpend({
+              action: "attack",
               pawnId: mode.pawnId,
-              tokenId: mode.tokenId,
-              to: coord
-            });
-          } else {
-            rejectTarget();
-          }
-          return;
-        case "tokenPlace":
-          if (view.targetCells.has(key)) {
-            performAction({ kind: "tokenPlace", tokenId: mode.tokenId, to: coord });
-          } else {
-            rejectTarget();
-          }
-          return;
-        case "tokenStep":
-          if (view.targetCells.has(key)) {
-            performAction({ kind: "tokenStep", tokenId: mode.tokenId, to: coord });
-          } else {
-            rejectTarget();
-          }
-          return;
-        case "tokenAttack":
-          if (clickedPawn && view.targetPawnIds.has(clickedPawn.id)) {
-            performAction({
-              kind: "tokenActivate",
-              pawnId: mode.pawnId,
-              tokenId: mode.tokenId,
               targetPawnId: clickedPawn.id
             });
-          } else {
-            rejectTarget();
+            return;
           }
-          return;
-        case "tokenSwap":
-          if (clickedToken && view.targetTokenIds.has(clickedToken.id)) {
-            performAction({
-              kind: "tokenSwap",
-              tokenId: mode.tokenId,
-              withTokenId: clickedToken.id
-            });
-          } else {
-            rejectTarget();
+          if (clickedPawn && clickedPawn.owner === game.currentPlayer) {
+            selectPawn(clickedPawn);
+            return;
           }
+          rejectTarget();
           return;
+        }
+        case "splitTarget": {
+          if (view.targetCells.has(key)) {
+            startSpend({ action: "split", pawnId: mode.pawnId, to: coord });
+            return;
+          }
+          if (clickedPawn && clickedPawn.owner === game.currentPlayer) {
+            selectPawn(clickedPawn);
+            return;
+          }
+          rejectTarget();
+          return;
+        }
       }
     }
     if (clickedPawn) {
@@ -9422,15 +9699,17 @@
         showToast(`That pawn belongs to ${playerLabel(clickedPawn.owner)}.`, { kind: "error" });
         return;
       }
-      openPawnMenu(clickedPawn, anchorRect(cell, ".pawn"));
+      selectPawn(clickedPawn);
       return;
     }
-    if (clickedToken) {
-      if (clickedToken.owner !== game.currentPlayer) {
-        showToast(`That token belongs to ${playerLabel(clickedToken.owner)}.`, { kind: "error" });
+    if (clickedStack) {
+      if (clickedStack.owner !== game.currentPlayer) {
+        showToast(`That AP stack belongs to ${playerLabel(clickedStack.owner)}.`, {
+          kind: "error"
+        });
         return;
       }
-      openTokenMenu(clickedToken, anchorRect(cell, ".action-token"));
+      selectApStack(coord, clickedStack);
     }
   }
   function fitBoard() {
@@ -9449,39 +9728,63 @@
   }
   function bindEvents() {
     undoBtn.addEventListener("click", () => {
-      if (modalOpen || popoverOpen || scoringActive) return;
+      if (modalOpen || scoringActive || spendState !== null) return;
       undoLast();
     });
     resetBtn.addEventListener("click", () => {
-      if (modalOpen || popoverOpen || scoringActive) return;
+      if (modalOpen || scoringActive || spendState !== null) return;
       openResetConfirm();
     });
     leaveMatchBtn.addEventListener("click", () => {
-      if (modalOpen || popoverOpen || scoringActive) return;
+      if (modalOpen || scoringActive || spendState !== null) return;
       if (playContext.kind === "local" || playContext.kind === "solo") openLocalLeaveConfirm();
       else openLeaveConfirm();
     });
     cancelBtn.addEventListener("click", cancelMode);
+    endTurnBtn.addEventListener("click", () => {
+      if (!canActNow()) return;
+      hideTurnBanner();
+      performMove({ kind: "endTurn" });
+    });
     board.addEventListener("click", handleBoardClick);
-    topHandSection.addEventListener("click", handleHandClick);
-    bottomHandSection.addEventListener("click", handleHandClick);
-    popoverScrim.addEventListener("click", closePopover);
+    document.addEventListener("pointerdown", (event) => {
+      if (!popoverOpen) return;
+      const target = event.target;
+      if (!(target instanceof Node)) return;
+      if (popover.contains(target)) return;
+      if (spendState !== null) return;
+      if (target instanceof Element && target.closest(".cell")) {
+        closePopover();
+        return;
+      }
+      if (mode?.kind === "pawn" && !modalOpen && spendState === null) {
+        mode = null;
+        render();
+        return;
+      }
+      closePopover();
+    });
     modalLayer.addEventListener("click", (event) => {
       if (event.target === modalLayer && modalDismissible) closeModal();
     });
     window.addEventListener("keydown", (event) => {
       if (event.key !== "Escape") return;
-      if (popoverOpen) {
-        closePopover();
+      if (spendState !== null) {
+        cancelSpend();
       } else if (modalOpen) {
         if (modalDismissible) closeModal();
-      } else if (mode !== null) {
+      } else if (mode !== null || popoverOpen) {
         cancelMode();
       }
     });
     window.addEventListener("resize", () => {
       closePopover();
       scheduleFit();
+      if (spendState !== null) {
+        requestAnimationFrame(() => {
+          if (spendState !== null) syncSpendPopover();
+        });
+      }
     });
     window.addEventListener("pagehide", () => {
       if (playContext.kind !== "online") return;
@@ -9512,12 +9815,11 @@
     applyTheme(CONFIG);
     undoBtn.innerHTML = ICONS.undo;
     resetBtn.innerHTML = ICONS.restart;
-    topHandLabel.textContent = `${playerLabel("top")} hand`;
-    bottomHandLabel.textContent = `${playerLabel("bottom")} hand`;
+    moveIndicatorIcon.innerHTML = ICONS.step;
+    shiftIndicatorIcon.innerHTML = ICONS.swap;
+    actionIndicatorIcon.innerHTML = ACTION_ICONS.attack;
     topScoreLabel.textContent = playerLabel("top");
     bottomScoreLabel.textContent = playerLabel("bottom");
-    topHandSection.setAttribute("aria-label", `${playerLabel("top")} player's hand`);
-    bottomHandSection.setAttribute("aria-label", `${playerLabel("bottom")} player's hand`);
     bindEvents();
     render();
     showHome({ prefillCode: initialJoinPrefill() });

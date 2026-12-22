@@ -21,7 +21,6 @@ export function applyTheme(config: GameConfig): void {
   set("--highlight", config.theme.highlight);
   set("--highlight-ink", config.theme.highlightInk);
   set("--changed", config.theme.changedCharge);
-  set("--empowered", config.theme.empoweredCharge);
   set("--danger", config.theme.danger);
   set("--overlay", config.theme.overlay);
   set("--shadow", config.theme.shadow);
@@ -29,13 +28,9 @@ export function applyTheme(config: GameConfig): void {
   set("--computer-move-ms", `${config.ui.computerMoveHighlightMs}ms`);
   set("--kill-bonus-pop-ms", `${config.ui.killBonusPopMs}ms`);
   set("--scoring-value-change-ms", `${config.ui.scoringValueChangeMs}ms`);
-
-  // Keep every hand on the same slot grid, sized for the largest starting hand.
-  const handColumns = Math.max(
-    1,
-    ...PLAYER_IDS.map((player) => config.players[player].hand.length),
-  );
-  set("--hand-cols", String(handColumns));
+  set("--ap-shift-ms", `${config.ui.apShiftSlideMs}ms`);
+  set("--ap-expire-ms", `${config.ui.apExpireFadeMs}ms`);
+  set("--ap-spawn-ms", `${config.ui.apSpawnPopMs}ms`);
 
   for (const player of PLAYER_IDS) {
     const palette = config.players[player];

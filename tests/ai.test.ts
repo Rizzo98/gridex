@@ -3,11 +3,10 @@ import assert from "node:assert/strict";
 
 import { AI_CONFIG, CONFIG } from "../src/config.ts";
 import {
-  applyAction,
+  applyMove,
   cloneGameState,
   createInitialState,
-  hasAnyLegalAction,
-  type Manoeuvre,
+  type GameMove,
 } from "../src/engine.ts";
 import {
   chooseComputerMove,
@@ -18,12 +17,11 @@ import {
   softmaxProbabilities,
 } from "../src/ai.ts";
 import type {
-  ActionToken,
+  ApStack,
   GameConfig,
   GameState,
   Pawn,
   PlayerId,
-  TokenType,
 } from "../src/types.ts";
 
 // ── helpers ──────────────────────────────────────────────────────────────────
@@ -32,23 +30,8 @@ function pawn(id: string, owner: PlayerId, row: number, col: number, charges: nu
   return { id, owner, row, col, charges };
 }
 
-function token(
-  id: string,
-  type: TokenType,
-  owner: PlayerId,
-  row: number | null,
-  col: number | null,
-  consumed = false,
-): ActionToken {
-  return {
-    id,
-    type,
-    owner,
-    location: row === null ? "hand" : "board",
-    row,
-    col,
-    consumed,
-  };
+function stack(owner: PlayerId, row: number, col: number, count: number): ApStack {
+  return { owner, row, col, count };
 }
 
 function makeRng(seed: number): () => number {
@@ -59,12 +42,12 @@ function makeRng(seed: number): () => number {
   };
 }
 
-function moveKey(move: Manoeuvre): string {
+function moveKey(move: GameMove): string {
   return JSON.stringify(move);
 }
 
-function mustSucceed(state: GameState, action: Manoeuvre, config: GameConfig) {
-  const result = applyAction(state, action, config);
+function mustSucceed(state: GameState, action: GameMove, config: GameConfig) {
+  const result = applyMove(state, action, config);
   if (!result.ok) {
     throw new Error(`Expected a legal action ${JSON.stringify(action)}: ${result.error}`);
   }
@@ -73,33 +56,31 @@ function mustSucceed(state: GameState, action: Manoeuvre, config: GameConfig) {
 
 // ── move generation ──────────────────────────────────────────────────────────
 
-test("generateLegalMoves lists distinct, legal opening manoeuvres", () => {
+test("generateLegalMoves lists distinct, legal opening moves", () => {
   const state = createInitialState(CONFIG);
   const moves = generateLegalMoves(state, CONFIG);
 
   assert.ok(moves.length > 0);
-  assert.equal(hasAnyLegalAction(state, "bottom", CONFIG), true);
+  assert.ok(moves.some((move) => move.kind === "endTurn"));
   assert.equal(new Set(moves.map(moveKey)).size, moves.length, "moves should not repeat");
   for (const move of moves) {
-    const result = applyAction(state, move, CONFIG);
+    const result = applyMove(state, move, CONFIG);
     assert.equal(result.ok, true, `Rejected generated move ${JSON.stringify(move)}`);
   }
 });
 
-test("generated moves match legal actions throughout random playouts", () => {
+test("generated moves stay legal throughout random playouts", () => {
   for (const seed of [17, 4242]) {
     const rng = makeRng(seed);
     let state = createInitialState(CONFIG);
 
-    for (let ply = 0; ply < 100 && state.winner === null; ply += 1) {
+    for (let ply = 0; ply < 70 && state.winner === null; ply += 1) {
       const moves = generateLegalMoves(state, CONFIG);
-      const legal = hasAnyLegalAction(state, state.currentPlayer, CONFIG);
-      assert.equal(moves.length > 0, legal, `seed ${seed}, ply ${ply}: legal=${legal}`);
-      assert.ok(legal, `seed ${seed}, ply ${ply}: no legal action while the game is still running`);
+      assert.ok(moves.length > 0, `seed ${seed}, ply ${ply}: no legal move while the game is still running`);
       assert.equal(new Set(moves.map(moveKey)).size, moves.length);
 
       for (const move of moves) {
-        const result = applyAction(state, move, CONFIG);
+        const result = applyMove(state, move, CONFIG);
         assert.equal(result.ok, true, `seed ${seed}, ply ${ply}: ${JSON.stringify(move)}`);
       }
 
@@ -115,18 +96,19 @@ test("generated moves match legal actions throughout random playouts", () => {
   }
 });
 
-test("generateLegalMoves lists each token inversion once and returns nothing after game over", () => {
+test("generateLegalMoves includes endTurn and returns nothing after game over", () => {
   const state = createInitialState(CONFIG);
-  state.tokens = [
-    token("a-move", "attack", "bottom", 6, 1),
-    token("b-charge", "charge", "bottom", 6, 2),
-  ];
   state.pawns = [pawn("b-pawn", "bottom", 3, 3, 3), pawn("t-pawn", "top", 0, 0, 2)];
+  state.apStacks = [stack("bottom", 6, 3, 3), stack("bottom", 3, 6, 3)];
   state.currentPlayer = "bottom";
-  state.manoeuvresLeft = 2;
+  state.movesLeft = 1;
+  state.shiftsLeft = 1;
+  state.actionsLeft = 1;
 
-  const swaps = generateLegalMoves(state, CONFIG).filter((move) => move.kind === "tokenSwap");
-  assert.equal(swaps.length, 1);
+  const moves = generateLegalMoves(state, CONFIG);
+  assert.equal(moves.filter((move) => move.kind === "endTurn").length, 1);
+  assert.ok(moves.some((move) => move.kind === "charge"));
+  assert.ok(moves.some((move) => move.kind === "split"));
 
   state.winner = "bottom";
   assert.deepEqual(generateLegalMoves(state, CONFIG), []);
@@ -136,6 +118,7 @@ test("generateLegalMoves lists each token inversion once and returns nothing aft
 
 test("evaluateState is zero-sum and handles terminal positions", () => {
   const state = createInitialState(CONFIG);
+  state.apStacks = [];
   assert.equal(evaluateState(state, CONFIG, "top"), 0);
   assert.equal(evaluateState(state, CONFIG, "bottom"), 0);
 
@@ -148,18 +131,26 @@ test("evaluateState is zero-sum and handles terminal positions", () => {
   draw.winner = "draw";
   assert.equal(evaluateState(draw, CONFIG, "bottom"), 0);
 
-  // Extra charges and a live Empower bonus favour the owning side.
+  // Extra charges and stored AP favour the owning side.
   const stronger = cloneGameState(state);
   const bottomPawn = stronger.pawns.find((item) => item.owner === "bottom");
   assert.ok(bottomPawn);
   bottomPawn.charges += 2;
   assert.ok(evaluateState(stronger, CONFIG, "bottom") > 0);
 
-  const empowered = cloneGameState(state);
-  const before = evaluateState(empowered, CONFIG, "bottom");
-  // Right action column, row 5: Bottom's starting pawns on row 5 are empowered.
-  empowered.tokens.push(token("b-empower", "empower", "bottom", 5, 6));
-  assert.ok(evaluateState(empowered, CONFIG, "bottom") > before);
+  const stocked = cloneGameState(state);
+  const beforeAp = evaluateState(stocked, CONFIG, "bottom");
+  stocked.apStacks.push(stack("bottom", 6, 5, 2));
+  assert.ok(evaluateState(stocked, CONFIG, "bottom") > beforeAp);
+
+  // The actual initial state gives Bottom the first spawn, so evaluations
+  // are opposite rather than zero.
+  const opening = createInitialState(CONFIG);
+  assert.equal(
+    evaluateState(opening, CONFIG, "top") + evaluateState(opening, CONFIG, "bottom"),
+    0,
+  );
+  assert.ok(evaluateState(opening, CONFIG, "bottom") > 0);
 });
 
 // ── search ───────────────────────────────────────────────────────────────────
@@ -266,12 +257,11 @@ test("chooseComputerMove finds a mate in one", () => {
     pawn("top-attacker", "top", 2, 2, 4),
     pawn("bottom-last", "bottom", 3, 3, 1),
   ];
-  state.tokens = [
-    // Up action row, column 2: lines up with the top pawn in column 2.
-    token("top-attack", "attack", "top", -1, 2),
-  ];
+  state.apStacks = [stack("top", -1, 2, 1)];
   state.currentPlayer = "top";
-  state.manoeuvresLeft = 2;
+  state.movesLeft = 1;
+  state.shiftsLeft = 1;
+  state.actionsLeft = 1;
   const snapshot = structuredClone(state);
 
   const result = chooseComputerMove(state, CONFIG, {
@@ -281,10 +271,9 @@ test("chooseComputerMove finds a mate in one", () => {
   });
   assert.deepEqual(state, snapshot);
   assert.ok(result.move);
-  assert.equal(result.move.kind, "tokenActivate");
-  if (result.move.kind === "tokenActivate") {
+  assert.equal(result.move.kind, "attack");
+  if (result.move.kind === "attack") {
     assert.equal(result.move.pawnId, "top-attacker");
-    assert.equal(result.move.tokenId, "top-attack");
     assert.equal(result.move.targetPawnId, "bottom-last");
   }
   assert.ok(result.score >= MATE_SCORE / 2, "the search should recognise the forced win");
@@ -300,13 +289,13 @@ test("chooseComputerMove still returns a legal fallback with no time budget", ()
   mustSucceed(state, result.move, CONFIG);
 });
 
-test("chooseComputerMove returns null on a finished game and handles a no-move side", () => {
+test("chooseComputerMove returns null on a finished game and can still end a stuck turn", () => {
   const finished = createInitialState(CONFIG);
   finished.winner = "draw";
   assert.equal(chooseComputerMove(finished, CONFIG).move, null);
 
-  // A full 2x2 board with no tokens leaves no legal move at all, even though
-  // stepping is free: a hand-built state like this should not crash the search.
+  // Even with no move, shift or action possible, endTurn is a legal move, so
+  // the computer can always hand the turn over instead of crashing.
   const tiny = structuredClone(CONFIG);
   tiny.boardSize = 2;
   const stuck = createInitialState(tiny);
@@ -316,10 +305,13 @@ test("chooseComputerMove returns null on a finished game and handles a no-move s
     pawn("rival-2", "top", 0, 1, 2),
     pawn("rival-3", "top", 1, 0, 2),
   ];
-  stuck.tokens = [];
+  stuck.apStacks = [];
   stuck.currentPlayer = "bottom";
-  stuck.manoeuvresLeft = 2;
-  assert.equal(chooseComputerMove(stuck, tiny, { maxDepth: 2, timeBudgetMs: 2000 }).move, null);
+  stuck.movesLeft = 1;
+  stuck.shiftsLeft = 1;
+  stuck.actionsLeft = 1;
+  const stuckResult = chooseComputerMove(stuck, tiny, { maxDepth: 1, timeBudgetMs: 2000 });
+  assert.equal(stuckResult.move?.kind, "endTurn");
 });
 
 test("computer plays legal moves throughout a self-play game", () => {
@@ -343,21 +335,17 @@ test("charge cap: maxed pawns cannot be charged, but other pawns still can", () 
     pawn("b-five", "bottom", 5, 2, CONFIG.rules.maxPawnCharges - 1),
     pawn("t-pawn", "top", 0, 0, 2),
   ];
-  state.tokens = [
-    // Bottom action row, column 2: in line with both bottom pawns in column 2.
-    token("b-charge", "charge", "bottom", 6, 2),
-    token("t-hand", "split", "top", null, null),
-  ];
+  state.apStacks = [stack("bottom", 6, 2, 1)];
   state.currentPlayer = "bottom";
-  state.manoeuvresLeft = 2;
+  state.movesLeft = 1;
+  state.shiftsLeft = 1;
+  state.actionsLeft = 1;
 
   const moves = generateLegalMoves(state, CONFIG);
-  const chargeMoves = moves.filter(
-    (move) => move.kind === "tokenActivate" && move.tokenId === "b-charge",
-  );
+  const chargeMoves = moves.filter((move) => move.kind === "charge");
   assert.equal(chargeMoves.length, 1);
   const onlyCharge = chargeMoves[0];
-  assert.ok(onlyCharge && onlyCharge.kind === "tokenActivate");
+  assert.ok(onlyCharge && onlyCharge.kind === "charge");
   assert.equal(onlyCharge.pawnId, "b-five");
 
   const result = chooseComputerMove(state, CONFIG, { maxDepth: 2, timeBudgetMs: 2000 });
@@ -375,14 +363,10 @@ test("evaluateState values scoreboard points and zone control", () => {
     score: 0,
     zoneControl: 0,
     zoneCharge: 0,
-    empowerPower: 0,
-    tokenAligned: 0,
-    tokenInHand: { charge: 0, attack: 0, split: 0, empower: 0 },
-    tokenActive: { charge: 0, attack: 0, split: 0, empower: 0 },
-    tokenConsumed: { charge: 0, attack: 0, split: 0, empower: 0 },
+    ap: 0,
   };
   const base = createInitialState(CONFIG);
-  base.tokens = [];
+  base.apStacks = [];
   base.pawns = [pawn("b", "bottom", 2, 2, 2), pawn("t", "top", 3, 3, 1)];
 
   const scoreWeights = { ...zeroWeights, score: 1 };

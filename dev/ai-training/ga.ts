@@ -1,58 +1,36 @@
 import { AI_CONFIG } from "../../src/config.ts";
 import type { EvalWeights } from "../../src/ai.ts";
-import type { GameState, PlayerId, TokenType } from "../../src/types.ts";
+import type { GameState, PlayerId } from "../../src/types.ts";
 
 /** Small deterministic PRNG used for games, evolution and tests. */
 export type Rng = () => number;
 
-export type GeneScope = "position" | "tokenInHand" | "tokenActive" | "tokenConsumed";
+export type GeneScope = "position";
 
 export interface GeneField {
   id: string;
   label: string;
   scope: GeneScope;
-  token: TokenType | null;
   baseline: number;
 }
 
 const BASELINE_WEIGHTS = AI_CONFIG.weights;
-const TOKEN_ORDER: readonly TokenType[] = ["charge", "attack", "split", "empower"];
-const TOKEN_LABELS: Record<TokenType, string> = {
-  charge: "Charge",
-  attack: "Attack",
-  split: "Split",
-  empower: "Empower",
-};
-
-function tokenFields(scope: Exclude<GeneScope, "position">): GeneField[] {
-  return TOKEN_ORDER.map((token) => ({
-    id: `${scope}.${token}`,
-    label: TOKEN_LABELS[token],
-    scope,
-    token,
-    baseline: BASELINE_WEIGHTS[scope][token],
-  }));
-}
 
 /**
- * The 21 evaluation weights, in the order of the genome. Each gene is a
+ * The evaluation weights, in the order of the genome. Each gene is a
  * multiplier of that weight's default in AI_CONFIG.weights: 1 means the
  * current value, 2 doubles it, 0.5 halves it. Multipliers avoid runaway scale
  * drift because the evaluation is only meaningful up to a common factor.
  */
 export const GENE_FIELDS: readonly GeneField[] = [
-  { id: "charge", label: "Pawn charge", scope: "position", token: null, baseline: BASELINE_WEIGHTS.charge },
-  { id: "pawn", label: "Pawn presence", scope: "position", token: null, baseline: BASELINE_WEIGHTS.pawn },
-  { id: "advancement", label: "Advancement", scope: "position", token: null, baseline: BASELINE_WEIGHTS.advancement },
-  { id: "centerColumn", label: "Central columns", scope: "position", token: null, baseline: BASELINE_WEIGHTS.centerColumn },
-  { id: "score", label: "Score", scope: "position", token: null, baseline: BASELINE_WEIGHTS.score },
-  { id: "zoneControl", label: "Zone control", scope: "position", token: null, baseline: BASELINE_WEIGHTS.zoneControl },
-  { id: "zoneCharge", label: "Zone charges", scope: "position", token: null, baseline: BASELINE_WEIGHTS.zoneCharge },
-  { id: "empowerPower", label: "Empower power", scope: "position", token: null, baseline: BASELINE_WEIGHTS.empowerPower },
-  { id: "tokenAligned", label: "Aligned token", scope: "position", token: null, baseline: BASELINE_WEIGHTS.tokenAligned },
-  ...tokenFields("tokenInHand"),
-  ...tokenFields("tokenActive"),
-  ...tokenFields("tokenConsumed"),
+  { id: "charge", label: "Pawn charge", scope: "position", baseline: BASELINE_WEIGHTS.charge },
+  { id: "pawn", label: "Pawn presence", scope: "position", baseline: BASELINE_WEIGHTS.pawn },
+  { id: "advancement", label: "Advancement", scope: "position", baseline: BASELINE_WEIGHTS.advancement },
+  { id: "centerColumn", label: "Central columns", scope: "position", baseline: BASELINE_WEIGHTS.centerColumn },
+  { id: "score", label: "Score", scope: "position", baseline: BASELINE_WEIGHTS.score },
+  { id: "zoneControl", label: "Zone control", scope: "position", baseline: BASELINE_WEIGHTS.zoneControl },
+  { id: "zoneCharge", label: "Zone charges", scope: "position", baseline: BASELINE_WEIGHTS.zoneCharge },
+  { id: "ap", label: "Action points", scope: "position", baseline: BASELINE_WEIGHTS.ap },
 ];
 
 export const GENE_COUNT = GENE_FIELDS.length;
@@ -87,19 +65,15 @@ function scalarWeight(weights: EvalWeights, id: string): number {
       return weights.zoneControl;
     case "zoneCharge":
       return weights.zoneCharge;
-    case "empowerPower":
-      return weights.empowerPower;
-    case "tokenAligned":
-      return weights.tokenAligned;
+    case "ap":
+      return weights.ap;
     default:
       return 0;
   }
 }
 
 function readField(weights: EvalWeights, field: GeneField): number {
-  if (field.scope === "position") return scalarWeight(weights, field.id);
-  if (field.token === null) return 0;
-  return weights[field.scope][field.token];
+  return scalarWeight(weights, field.id);
 }
 
 /** Turn a multiplier genome into the actual EvalWeights object used by search. */
@@ -112,21 +86,13 @@ export function decodeGenome(genome: readonly number[]): EvalWeights {
     score: 0,
     zoneControl: 0,
     zoneCharge: 0,
-    empowerPower: 0,
-    tokenInHand: { charge: 0, attack: 0, split: 0, empower: 0 },
-    tokenActive: { charge: 0, attack: 0, split: 0, empower: 0 },
-    tokenConsumed: { charge: 0, attack: 0, split: 0, empower: 0 },
-    tokenAligned: 0,
+    ap: 0,
   };
 
   for (let index = 0; index < GENE_FIELDS.length; index += 1) {
     const field = GENE_FIELDS[index];
     if (!field) continue;
     const value = clampGene(genome[index] ?? 1) * field.baseline;
-    if (field.scope !== "position") {
-      if (field.token !== null) weights[field.scope][field.token] = value;
-      continue;
-    }
     switch (field.id) {
       case "charge":
         weights.charge = value;
@@ -149,11 +115,8 @@ export function decodeGenome(genome: readonly number[]): EvalWeights {
       case "zoneCharge":
         weights.zoneCharge = value;
         break;
-      case "empowerPower":
-        weights.empowerPower = value;
-        break;
-      case "tokenAligned":
-        weights.tokenAligned = value;
+      case "ap":
+        weights.ap = value;
         break;
       default:
         break;

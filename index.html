@@ -31,7 +31,7 @@
             class="icon-btn"
             id="undoBtn"
             type="button"
-            aria-label="Undo last manoeuvre"
+            aria-label="Undo last move"
             title="Undo"
           ></button>
           <div class="turn-chip" id="turnChip" role="status" aria-live="polite">
@@ -64,19 +64,23 @@
           </div>
         </div>
 
+        <div class="turn-bar" id="turnBar" aria-label="Turn actions">
+          <span class="turn-flag" id="moveIndicator" role="status">
+            <span class="turn-flag-icon" id="moveIndicatorIcon" aria-hidden="true"></span>
+            <span class="turn-flag-label">Move</span>
+          </span>
+          <span class="turn-flag" id="shiftIndicator" role="status">
+            <span class="turn-flag-icon" id="shiftIndicatorIcon" aria-hidden="true"></span>
+            <span class="turn-flag-label">Shift</span>
+          </span>
+          <span class="turn-flag" id="actionIndicator" role="status">
+            <span class="turn-flag-icon" id="actionIndicatorIcon" aria-hidden="true"></span>
+            <span class="turn-flag-label">Action</span>
+          </span>
+          <button class="end-turn-btn" id="endTurnBtn" type="button">End Turn</button>
+        </div>
+
         <div class="hud-status">
-          <div
-            class="moves-chip"
-            id="movesChip"
-            role="status"
-            aria-live="polite"
-            aria-label="Manoeuvres remaining"
-          >
-            <span class="moves-word">Manoeuvres</span>
-            <span class="moves-word-short">Moves</span>
-            <span class="moves-count" id="movesCount" aria-hidden="true">2</span>
-            <span class="moves-pips" id="movesPips" aria-hidden="true"></span>
-          </div>
           <p class="hint" id="hintText"></p>
           <button class="cancel-btn" id="cancelBtn" type="button" hidden>Cancel</button>
         </div>
@@ -87,14 +91,6 @@
         <span class="online-label" id="onlineLabel"></span>
         <button class="online-leave" id="leaveMatchBtn" type="button">Leave</button>
       </div>
-
-      <section class="hand hand-top player-top" id="topHandSection" aria-label="Top player's hand">
-        <div class="hand-head">
-          <span class="hand-dot" aria-hidden="true"></span>
-          <span class="hand-label" id="topHandLabel">Top hand</span>
-        </div>
-        <div class="hand-tokens" id="topHand"></div>
-      </section>
 
       <main class="board-slot" id="boardSlot">
         <div class="board" id="board" role="group" aria-label="Game board"></div>
@@ -108,17 +104,6 @@
         <div class="toast-host" id="toastHost" aria-live="polite" aria-atomic="true"></div>
       </main>
 
-      <section
-        class="hand hand-bottom player-bottom"
-        id="bottomHandSection"
-        aria-label="Bottom player's hand"
-      >
-        <div class="hand-tokens" id="bottomHand"></div>
-        <div class="hand-head">
-          <span class="hand-dot" aria-hidden="true"></span>
-          <span class="hand-label" id="bottomHandLabel">Bottom hand</span>
-        </div>
-      </section>
     </div>
 
     <div class="popover-layer" id="popoverLayer" hidden>

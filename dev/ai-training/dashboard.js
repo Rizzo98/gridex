@@ -559,7 +559,7 @@
       configItem("Pairings per generation", String(config.pairingsPerGeneration)),
       configItem("Games per generation", String(config.gamesPerGeneration)),
       configItem("Generations", config.generations === 0 ? "Until stopped" : String(config.generations)),
-      configItem("Move cap", `${config.maxMoves} manoeuvres`),
+      configItem("Move cap", `${config.maxMoves} moves`),
       configItem("Search depth", `${config.depth} plies`),
       configItem("Match workers", String(config.workers)),
       configItem("Softmax temperature", String(config.temperature)),

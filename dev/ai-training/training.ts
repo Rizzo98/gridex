@@ -63,9 +63,10 @@ export interface TrainingConfig {
   /** Number of match worker threads used to play tournament games (at least 1). */
   workers: number;
   /**
-   * Fixed search depth in manoeuvres (plies). Should cover at least one full
-   * round — 2 turns × 2 manoeuvres = 4 plies — so reachable end-of-round zone
-   * scoring is visible to the search. The CLI enforces a minimum of 4.
+   * Fixed search depth in moves (plies). A full round is two turns and a turn
+   * can take up to four plies (move, shift, action, endTurn), so deeper
+   * searches see more of end-of-round zone scoring. The CLI enforces a minimum
+   * of 4.
    */
   depth: number;
   temperature: number;
@@ -221,9 +222,6 @@ function emptyTotals(): RunTotals {
 function cloneWeights(weights: EvalWeights): EvalWeights {
   return {
     ...weights,
-    tokenInHand: { ...weights.tokenInHand },
-    tokenActive: { ...weights.tokenActive },
-    tokenConsumed: { ...weights.tokenConsumed },
   };
 }
 

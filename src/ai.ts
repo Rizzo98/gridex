@@ -1,21 +1,14 @@
 import { AI_CONFIG, otherPlayer } from "./config.ts";
 import {
-  applyAction,
+  applyMove,
   findPawn,
-  findToken,
-  getActivationTargets,
-  getAlignedTokensForPawn,
-  getChargeGain,
-  getPlacementCells,
-  getRegularMoveTargets,
-  getSwapTargets,
-  getTokenStepTargets,
+  getLegalMoves,
   getZoneCount,
   getZoneIndexAt,
   getZoneValue,
-  type Manoeuvre,
+  type GameMove,
 } from "./engine.ts";
-import type { GameConfig, GameState, PlayerId, TokenType, Winner } from "./types.ts";
+import type { GameConfig, GameState, PlayerId, Winner } from "./types.ts";
 
 // ─────────────────────────────────────────────────────────────────────────────
 //  Evaluation
@@ -41,16 +34,8 @@ export interface EvalWeights {
   zoneControl: number;
   /** Per own pawn charge in a zone, weighted by that zone's current point value. */
   zoneCharge: number;
-  /** Per point of Empower bonus currently applying to a pawn (i.e. per +1 combat power). */
-  empowerPower: number;
-  /** A token still in hand. */
-  tokenInHand: Record<TokenType, number>;
-  /** A placed, active token. */
-  tokenActive: Record<TokenType, number>;
-  /** A placed, consumed token (one Flip away from active). */
-  tokenConsumed: Record<TokenType, number>;
-  /** Per own pawn in line with an active placed token, capped at three pawns. */
-  tokenAligned: number;
+  /** Per action point sitting in this side's AP stacks. */
+  ap: number;
 }
 
 /** Score of a forced win at the root (before the mate-distance bonus is subtracted). */
@@ -71,8 +56,7 @@ function terminalScore(winner: Winner, perspective: PlayerId, ply: number): numb
 
 /**
  * Score one side's position: scoreboard points, zone control and presence,
- * pawn charges and bodies, advancement, centrality, live Empower bonuses, and
- * the state of that side's action tokens.
+ * pawn charges and bodies, advancement, centrality, and stored action points.
  */
 function sideScore(
   state: GameState,
@@ -81,10 +65,6 @@ function sideScore(
   weights: EvalWeights,
 ): number {
   const size = config.boardSize;
-  const colCounts = new Array<number>(size).fill(0);
-  const rowCounts = new Array<number>(size).fill(0);
-  const empowersByCol = new Array<number>(size).fill(0);
-  const empowersByRow = new Array<number>(size).fill(0);
   const zoneCount = getZoneCount(config);
   const ownZoneCharges = new Array<number>(zoneCount).fill(0);
   const enemyZoneCharges = new Array<number>(zoneCount).fill(0);
@@ -97,21 +77,6 @@ function sideScore(
       } else {
         enemyZoneCharges[zoneIndex] = (enemyZoneCharges[zoneIndex] ?? 0) + pawn.charges;
       }
-    }
-    if (pawn.owner !== side) continue;
-    colCounts[pawn.col] = (colCounts[pawn.col] ?? 0) + 1;
-    rowCounts[pawn.row] = (rowCounts[pawn.row] ?? 0) + 1;
-  }
-
-  for (const token of state.tokens) {
-    if (token.owner !== side || token.type !== "empower" || token.location !== "board") {
-      continue;
-    }
-    if (token.row === null || token.col === null) continue;
-    if (token.row === -1 || token.row === size) {
-      empowersByCol[token.col] = (empowersByCol[token.col] ?? 0) + 1;
-    } else {
-      empowersByRow[token.row] = (empowersByRow[token.row] ?? 0) + 1;
     }
   }
 
@@ -129,41 +94,15 @@ function sideScore(
     if (pawn.owner !== side) continue;
     const progress = side === "top" ? pawn.row : size - 1 - pawn.row;
     const centrality = (size - 1 - Math.abs(2 * pawn.col - (size - 1))) / 2;
-    const empowerPoints =
-      ((empowersByCol[pawn.col] ?? 0) + (empowersByRow[pawn.row] ?? 0)) *
-      config.rules.empowerBonus;
     score +=
       pawn.charges * weights.charge +
       weights.pawn +
       progress * weights.advancement +
-      centrality * weights.centerColumn +
-      empowerPoints * weights.empowerPower;
+      centrality * weights.centerColumn;
   }
 
-  for (const token of state.tokens) {
-    if (token.owner !== side) continue;
-    if (token.location === "hand") {
-      score += weights.tokenInHand[token.type];
-      continue;
-    }
-    if (token.type === "empower") {
-      score += weights.tokenActive.empower;
-      continue;
-    }
-    if (token.consumed) {
-      score += weights.tokenConsumed[token.type];
-      continue;
-    }
-    let aligned = 0;
-    if (token.row !== null && token.col !== null) {
-      // An action-row token (up/bottom) serves pawns in its column; an
-      // action-column token (left/right) serves pawns in its row.
-      aligned =
-        token.row === -1 || token.row === size
-          ? (colCounts[token.col] ?? 0)
-          : (rowCounts[token.row] ?? 0);
-    }
-    score += weights.tokenActive[token.type] + Math.min(aligned, 3) * weights.tokenAligned;
+  for (const stack of state.apStacks) {
+    if (stack.owner === side) score += stack.count * weights.ap;
   }
 
   return score;
@@ -192,104 +131,15 @@ export function evaluateState(
 // ─────────────────────────────────────────────────────────────────────────────
 
 /**
- * Every legal manoeuvre for the side to move, built from the same candidate
- * functions the UI and validator use. Each unordered token inversion is listed
- * once; every generated manoeuvre is accepted by applyAction.
+ * Every legal move for the side to move, delegated to the engine so the AI
+ * and the rules can never disagree. Includes endTurn.
  */
-export function generateLegalMoves(state: GameState, config: GameConfig): Manoeuvre[] {
-  if (state.winner !== null || state.manoeuvresLeft <= 0) return [];
-  const player = state.currentPlayer;
-  const ownPawns = state.pawns.filter((pawn) => pawn.owner === player);
-  if (ownPawns.length === 0) return [];
-  const ownTokens = state.tokens.filter((token) => token.owner === player);
-  const moves: Manoeuvre[] = [];
-
-  for (const token of ownTokens) {
-    if (token.location === "hand") {
-      for (const to of getPlacementCells(state, token.id, config)) {
-        moves.push({ kind: "tokenPlace", tokenId: token.id, to });
-      }
-      continue;
-    }
-
-    for (const to of getTokenStepTargets(state, token.id, config)) {
-      moves.push({ kind: "tokenStep", tokenId: token.id, to });
-    }
-    if (token.consumed && token.type !== "empower") {
-      moves.push({ kind: "tokenFlip", tokenId: token.id });
-    }
-    for (const otherId of getSwapTargets(state, token.id)) {
-      // Each unordered pair once: the swap is symmetric.
-      if (token.id < otherId) {
-        moves.push({ kind: "tokenSwap", tokenId: token.id, withTokenId: otherId });
-      }
-    }
-  }
-
-  for (const pawn of ownPawns) {
-    for (const to of getRegularMoveTargets(state, pawn.id, config)) {
-      moves.push({ kind: "pawnMove", pawnId: pawn.id, to });
-    }
-    for (const token of getAlignedTokensForPawn(state, pawn.id, config)) {
-      const preview = getActivationTargets(state, pawn.id, token.id, config);
-      if (!preview) continue;
-      if (preview.effect === "charge") {
-        if (getChargeGain(pawn, config) > 0) {
-          moves.push({ kind: "tokenActivate", pawnId: pawn.id, tokenId: token.id });
-        }
-      } else if (preview.effect === "attack") {
-        for (const targetPawnId of preview.targetPawnIds) {
-          moves.push({
-            kind: "tokenActivate",
-            pawnId: pawn.id,
-            tokenId: token.id,
-            targetPawnId,
-          });
-        }
-      } else {
-        for (const to of preview.cells) {
-          moves.push({ kind: "tokenActivate", pawnId: pawn.id, tokenId: token.id, to });
-        }
-      }
-    }
-  }
-
-  return moves;
+export function generateLegalMoves(state: GameState, config: GameConfig): GameMove[] {
+  return getLegalMoves(state, config);
 }
 
-/**
- * Search-only pruning of clearly equivalent manoeuvres: placing two identical
- * hand tokens on the same cell, or inverting two tokens with the same type and
- * face, leads to the same position. The chosen move always remains legal.
- */
-function candidateMoves(state: GameState, config: GameConfig): Manoeuvre[] {
-  const raw = generateLegalMoves(state, config);
-  const filtered: Manoeuvre[] = [];
-  const seenPlacements = new Set<string>();
-
-  for (const move of raw) {
-    if (move.kind === "tokenPlace") {
-      const token = findToken(state, move.tokenId);
-      if (!token) continue;
-      const key = `${token.type}:${move.to.row},${move.to.col}`;
-      if (seenPlacements.has(key)) continue;
-      seenPlacements.add(key);
-    } else if (move.kind === "tokenSwap") {
-      const first = findToken(state, move.tokenId);
-      const second = findToken(state, move.withTokenId);
-      if (
-        first &&
-        second &&
-        first.type === second.type &&
-        first.consumed === second.consumed
-      ) {
-        continue;
-      }
-    }
-    filtered.push(move);
-  }
-
-  return filtered;
+function candidateMoves(state: GameState, config: GameConfig): GameMove[] {
+  return generateLegalMoves(state, config);
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -300,7 +150,7 @@ interface TTEntry {
   depth: number;
   score: number;
   flag: "exact" | "lower" | "upper";
-  move: Manoeuvre | null;
+  move: GameMove | null;
 }
 
 interface SearchContext {
@@ -314,60 +164,41 @@ interface SearchContext {
 }
 
 interface ChildNode {
-  move: Manoeuvre;
+  move: GameMove;
   state: GameState;
   staticScore: number;
 }
 
 function stateKey(state: GameState): string {
-  let key = `${state.currentPlayer}|${state.manoeuvresLeft}|${state.round}|${state.scores.top},${state.scores.bottom}|${state.zoneBonuses.join(",")}|${state.zoneValueOffsets.join(",")}|`;
+  let key = `${state.currentPlayer}|${state.movesLeft},${state.shiftsLeft},${state.actionsLeft}|${state.round}|${state.scores.top},${state.scores.bottom}|${state.zoneBonuses.join(",")}|${state.zoneValueOffsets.join(",")}|`;
   for (const pawn of state.pawns) {
     key += `${pawn.id}:${pawn.owner}:${pawn.row},${pawn.col},${pawn.charges};`;
   }
   key += "|";
-  for (const token of state.tokens) {
-    const place = token.location === "hand" ? "h" : `${token.row},${token.col}`;
-    key += `${token.id}:${token.type}:${token.owner}:${place}:${token.consumed ? 1 : 0};`;
+  const stacks = state.apStacks
+    .slice()
+    .sort((a, b) => a.row - b.row || a.col - b.col || (a.owner < b.owner ? -1 : 1));
+  for (const stack of stacks) {
+    key += `${stack.owner}:${stack.row},${stack.col},${stack.count};`;
   }
   return key;
 }
 
-function moveKey(move: Manoeuvre): string {
+function moveKey(move: GameMove): string {
   switch (move.kind) {
-    case "pawnMove":
-      return `pm|${move.pawnId}|${move.to.row},${move.to.col}`;
-    case "tokenActivate":
-      return `ta|${move.pawnId}|${move.tokenId}|${move.to ? `${move.to.row},${move.to.col}` : ""}|${move.targetPawnId ?? ""}`;
-    case "tokenPlace":
-      return `tp|${move.tokenId}|${move.to.row},${move.to.col}`;
-    case "tokenStep":
-      return `ts|${move.tokenId}|${move.to.row},${move.to.col}`;
-    case "tokenFlip":
-      return `tf|${move.tokenId}`;
-    case "tokenSwap":
-      return `sw|${move.tokenId}|${move.withTokenId}`;
+    case "move":
+      return `m|${move.pawnId}|${move.to.row},${move.to.col}`;
+    case "shift":
+      return `s|${move.from.row},${move.from.col}|${move.to.row},${move.to.col}`;
+    case "charge":
+      return `c|${move.pawnId}|${move.ap.row},${move.ap.col}`;
+    case "attack":
+      return `a|${move.pawnId}|${move.targetPawnId}|${move.ap.row},${move.ap.col}`;
+    case "split":
+      return `sp|${move.pawnId}|${move.to.row},${move.to.col}|${move.ap.row},${move.ap.col}`;
+    case "endTurn":
+      return "end";
   }
-}
-
-/** Number of own pawns sharing the board line of an action cell. */
-function ownPawnsAlignedWithActionCell(
-  state: GameState,
-  owner: PlayerId,
-  row: number,
-  col: number,
-  config: GameConfig,
-): number {
-  const size = config.boardSize;
-  let count = 0;
-  for (const pawn of state.pawns) {
-    if (pawn.owner !== owner) continue;
-    if (row === -1 || row === size) {
-      if (pawn.col === col) count += 1;
-    } else if (pawn.row === row) {
-      count += 1;
-    }
-  }
-  return count;
 }
 
 /**
@@ -375,54 +206,33 @@ function ownPawnsAlignedWithActionCell(
  * Bigger numbers are tried first. No state copies are needed, so this can be
  * used even when a node is never fully expanded.
  */
-function movePriority(state: GameState, move: Manoeuvre, config: GameConfig): number {
+function movePriority(state: GameState, move: GameMove, _config: GameConfig): number {
   switch (move.kind) {
-    case "tokenActivate": {
-      const token = findToken(state, move.tokenId);
-      if (!token) return 0;
-      if (token.type === "attack") return 900;
-      if (token.type === "charge") return 800;
-      if (token.type === "split") return 650;
-      return 100;
-    }
-    case "tokenPlace": {
-      const token = findToken(state, move.tokenId);
-      if (!token) return 0;
-      const aligned = ownPawnsAlignedWithActionCell(state, token.owner, move.to.row, move.to.col, config);
-      const typeBonus = token.type === "empower" ? 60 : token.type === "attack" ? 30 : 0;
-      return 200 + Math.min(aligned, 3) * 40 + typeBonus;
-    }
-    case "tokenFlip":
-      return 260;
-    case "pawnMove": {
+    case "attack":
+      return 900;
+    case "charge":
+      return 800;
+    case "split":
+      return 650;
+    case "move": {
       const pawn = findPawn(state, move.pawnId);
       if (!pawn) return 0;
       const forward = pawn.owner === "top" ? move.to.row - pawn.row : pawn.row - move.to.row;
       return 320 + forward * 25;
     }
-    case "tokenStep": {
-      const token = findToken(state, move.tokenId);
-      if (!token) return 0;
-      const newAlignment = ownPawnsAlignedWithActionCell(
-        state,
-        token.owner,
-        move.to.row,
-        move.to.col,
-        config,
-      );
-      return 120 + Math.min(newAlignment, 2) * 20;
-    }
-    case "tokenSwap":
-      return 40;
+    case "shift":
+      return 160;
+    case "endTurn":
+      return -500;
   }
 }
 
 function orderMovesHeuristically(
   state: GameState,
-  moves: Manoeuvre[],
+  moves: GameMove[],
   ctx: SearchContext,
   ttMoveKey: string | null,
-): Manoeuvre[] {
+): GameMove[] {
   const scored = moves.map((move) => ({
     move,
     priority: movePriority(state, move, ctx.config) + (moveKey(move) === ttMoveKey ? 100_000 : 0),
@@ -438,14 +248,14 @@ function orderMovesHeuristically(
  */
 function buildChildren(
   state: GameState,
-  moves: Manoeuvre[],
+  moves: GameMove[],
   maximizing: boolean,
   ctx: SearchContext,
   ttMoveKey: string | null,
 ): ChildNode[] {
   const children: ChildNode[] = [];
   for (const move of moves) {
-    const result = applyAction(state, move, ctx.config);
+    const result = applyMove(state, move, ctx.config);
     if (!result.ok) continue;
     children.push({
       move,
@@ -504,7 +314,7 @@ function evaluateNode(
   const maximizing = state.currentPlayer === ctx.rootSide;
   const moves = candidateMoves(state, ctx.config);
   if (moves.length === 0) {
-    // applyAction ends turns with no legal reply immediately, so this is only
+    // applyMove ends turns with no legal reply immediately, so this is only
     // reachable for hand-built positions. Treat it as a neutral leaf.
     return evaluateState(state, ctx.config, ctx.rootSide, ctx.weights);
   }
@@ -515,12 +325,12 @@ function evaluateNode(
     const alphaBefore = alpha;
     const betaBefore = beta;
     let best = maximizing ? -INF : INF;
-    let bestMove: Manoeuvre | null = null;
+    let bestMove: GameMove | null = null;
     let examined = 0;
     for (const move of ordered) {
       examined += 1;
       if ((examined & 15) === 0 && ctx.now() > ctx.deadline) throw TIMEOUT;
-      const result = applyAction(state, move, ctx.config);
+      const result = applyMove(state, move, ctx.config);
       if (!result.ok) continue;
       const score =
         result.state.winner !== null
@@ -557,7 +367,7 @@ function evaluateNode(
   const alphaBefore = alpha;
   const betaBefore = beta;
   let best = maximizing ? -INF : INF;
-  let bestMove: Manoeuvre | null = null;
+  let bestMove: GameMove | null = null;
 
   for (const child of children) {
     const score = evaluateNode(child.state, depthRemaining - 1, alpha, beta, ctx, ply + 1);
@@ -592,7 +402,7 @@ function searchRoot(
   depth: number,
   ctx: SearchContext,
   rootKey: string,
-): { moves: ScoredMove[]; bestMove: Manoeuvre; bestScore: number } | null {
+): { moves: ScoredMove[]; bestMove: GameMove; bestScore: number } | null {
   const entry = ctx.tt.get(rootKey);
   const ttMoveKey = entry?.move ? moveKey(entry.move) : null;
   const moves = candidateMoves(state, ctx.config);
@@ -600,7 +410,7 @@ function searchRoot(
   if (children.length === 0) return null;
 
   let bestScore = -INF;
-  let bestMove: Manoeuvre | null = null;
+  let bestMove: GameMove | null = null;
   const scoredMoves: ScoredMove[] = [];
 
   for (const child of children) {
@@ -623,12 +433,12 @@ function searchRoot(
 }
 
 interface ScoredMove {
-  move: Manoeuvre;
+  move: GameMove;
   score: number;
 }
 
 export interface SearchOptions {
-  /** Depth cap in manoeuvres (plies), including the root move. */
+  /** Depth cap in moves (plies), including the root move. */
   maxDepth?: number;
   /** Soft thinking-time budget in milliseconds; the last completed depth is kept. */
   timeBudgetMs?: number;
@@ -647,9 +457,9 @@ export interface SearchOptions {
 }
 
 export interface SearchResult {
-  /** Sampled legal manoeuvre, or null when the game/position has no legal move. */
-  move: Manoeuvre | null;
-  /** Search score of the returned manoeuvre, from the side to move's point of view. */
+  /** Sampled legal move, or null when the game/position has no legal move. */
+  move: GameMove | null;
+  /** Search score of the returned move, from the side to move's point of view. */
   score: number;
   /** Deepest fully completed iteration (0 if even depth 1 ran out of time). */
   depth: number;
@@ -717,7 +527,7 @@ export function sampleSoftmaxIndex(
 }
 
 /**
- * Pick a manoeuvre for the side to move with iterative-deepening negamax
+ * Pick a move for the side to move with iterative-deepening negamax
  * (alpha-beta pruning, transposition table, static move ordering). Every root
  * move is scored at the completed depth and the returned move is sampled from
  * a softmax distribution over those scores (see `temperature`).
@@ -770,7 +580,7 @@ export function chooseComputerMove(
     tt: new Map<string, TTEntry>(),
   };
   const rootKey = stateKey(state);
-  let bestMove: Manoeuvre = firstMove;
+  let bestMove: GameMove = firstMove;
   let bestScore = -INF;
   let completedDepth = 0;
   let timedOut = false;
@@ -806,7 +616,7 @@ export function chooseComputerMove(
     let fallbackScore = -INF;
     const fallbackMoves: ScoredMove[] = [];
     for (const move of rootMoves) {
-      const applied = applyAction(state, move, config);
+      const applied = applyMove(state, move, config);
       if (!applied.ok) continue;
       const score = evaluateState(applied.state, config, rootSide, weights);
       fallbackMoves.push({ move, score });

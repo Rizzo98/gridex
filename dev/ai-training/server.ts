@@ -75,8 +75,8 @@ const USAGE = [
   "  --replicas <n>           Games per pairing (default: 2; even gives perfect color balance)",
   "  --generations <n>        Generations to run; 0 runs forever (default: 20)",
   "  --workers <n>            Match worker threads (default: available CPU threads)",
-  "  --depth <plies>          Fixed search depth, at least 4 = one full round (default: 4)",
-  "  --max-moves <plies>      Match cap in individual manoeuvres (default: 50)",
+  "  --depth <plies>          Fixed search depth, at least 4 (default: 4)",
+  "  --max-moves <plies>      Match cap in individual moves (default: 50)",
   "  --temperature <points>   Fixed softmax temperature used in every match (default: 1)",
   "  --mutation-rate <0..1>   Per-gene mutation probability (default: 0.2)",
   "  --mutation-sigma <x>     Log-space mutation step size (default: 0.25)",
@@ -92,7 +92,7 @@ const USAGE = [
   "",
   "Every generation is a full round-robin tournament. Fitness = wins - losses",
   "(+1 per win, -1 per loss, 0 per draw). Depth below 4 is rejected because one",
-  "round is four manoeuvres. Capped games are decided by score, then material",
+  "moves are individual engine moves (move, shift, action, endTurn). Capped games are decided by score, then material",
   "(more pawns, then more charges) unless --adjudicate draw is used.",
   "Results are written to dev/ai-training/runs/<run-id>/; the dashboard is live.",
 ].join("\n");
@@ -243,7 +243,7 @@ function parseCli(argv: string[]): CliOptions | null {
   if (state.maxMoves < 1) throw new Error("--max-moves must be at least 1.");
   if (state.workers < 1) throw new Error("--workers must be at least 1.");
   if (state.depth < 4) {
-    throw new Error("--depth must be at least 4 (one full round: 2 turns, 4 manoeuvres).");
+    throw new Error("--depth must be at least 4.");
   }
   if (state.temperature < 0) throw new Error("--temperature must be 0 or more.");
   if (state.mutationRate < 0 || state.mutationRate > 1) {

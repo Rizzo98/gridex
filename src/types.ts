@@ -3,14 +3,10 @@
 
 export type PlayerId = "top" | "bottom";
 export type Winner = PlayerId | "draw";
-export type TokenType = "charge" | "empower" | "attack" | "split";
 export type ActionZone = "up" | "left" | "bottom" | "right";
 export type Axis = "row" | "col";
-export type EffectAxisMode = "action-cell" | "aligned";
-export type TokenLocation = "hand" | "board";
 
 export const PLAYER_IDS: readonly PlayerId[] = ["top", "bottom"];
-export const TOKEN_TYPES: readonly TokenType[] = ["charge", "empower", "attack", "split"];
 
 export interface Coord {
   row: number;
@@ -31,28 +27,36 @@ export interface Pawn {
   charges: number;
 }
 
-export interface ActionToken {
-  id: string;
-  type: TokenType;
+/** A stack of action points sitting on one cell of an owner's AP track. */
+export interface ApStack {
   owner: PlayerId;
-  location: TokenLocation;
-  /** Action-cell coordinate while placed; null while in hand. */
-  row: number | null;
-  col: number | null;
-  /** false = active face, true = consumed face. Empower tokens never become consumed. */
-  consumed: boolean;
+  row: number;
+  col: number;
+  count: number;
+}
+
+/**
+ * How many AP an action takes from the row track and from the column track.
+ * Both values are non-negative integers; the total is the AP spent (N).
+ */
+export interface ApSpend {
+  row: number;
+  col: number;
 }
 
 export interface GameState {
   pawns: Pawn[];
-  tokens: ActionToken[];
+  /** Action-point stacks on the action rows/columns (the AP tracks). */
+  apStacks: ApStack[];
   currentPlayer: PlayerId;
-  manoeuvresLeft: number;
+  /** Turn budgets: each turn allows this many moves, shifts and actions. */
+  movesLeft: number;
+  shiftsLeft: number;
+  actionsLeft: number;
   winner: Winner | null;
-  /** Pawns whose charge number should be highlighted after the latest manoeuvre. */
+  /** Pawns whose charge number should be highlighted after the latest action. */
   changedPawnIds: string[];
   nextPawnNumber: number;
-  nextTokenNumber: number;
   /** Cumulative points earned from end-of-round zone scoring. */
   scores: Record<PlayerId, number>;
   /** Current round number, starting at 1. A round is one turn per player. */
@@ -79,13 +83,6 @@ export interface ZoneAward {
   bottomCharges: number;
 }
 
-export interface TokenDefinition {
-  name: string;
-  description: string;
-  /** Passive tokens cannot be activated by a pawn and are never consumed. */
-  passive: boolean;
-}
-
 export interface PlayerConfig {
   label: string;
   color: string;
@@ -95,25 +92,37 @@ export interface PlayerConfig {
   actionColor: string;
   actionInk: string;
   pawns: InitialPawn[];
-  hand: TokenType[];
+}
+
+export interface ActionCostsConfig {
+  /** Minimum AP spent on a Charge action. */
+  charge: number;
+  /** Minimum AP spent on an Attack action. */
+  attack: number;
+  /** Fixed AP cost of a Split action. */
+  split: number;
 }
 
 export interface RulesConfig {
-  manoeuvresPerTurn: number;
-  chargeTokenGain: number;
-  /** Hard cap on a pawn's stored charges (the d6 limit). Empower adds power on top in combat. */
+  /** Free pawn moves allowed per turn. */
+  movesPerTurn: number;
+  /** Free AP-stack shifts allowed per turn. */
+  shiftsPerTurn: number;
+  /** Paid actions (Charge / Attack / Split) allowed per turn. */
+  actionsPerTurn: number;
+  /** New AP created at the start of the owner's turn (split across the two tracks). */
+  apSpawnPerTurn: number;
+  /** Maximum AP a single track cell can hold. */
+  apStackCap: number;
+  /** AP costs / minimum spends for each action. */
+  actionCosts: ActionCostsConfig;
+  /** Charges gained per AP spent on Charge. */
+  chargeGainPerAp: number;
+  /** Extra attack power per AP spent beyond the first on Attack. */
+  attackBonusPerAp: number;
+  /** Hard cap on a pawn's stored charges (the d6 limit). */
   maxPawnCharges: number;
-  empowerBonus: number;
   splitMinCharges: number;
-  /**
-   * "aligned" (default) spawns the split-created pawn along the board line
-   * shared by the pawn and the action cell:
-   *   action-row token    -> pawn's column
-   *   action-column token -> pawn's row
-   * "action-cell" is an alternate mapping that reverses those two axes.
-   * Activation always requires sharing the token's board column/row.
-   */
-  splitTokenAxis: EffectAxisMode;
 }
 
 export interface ZonesConfig {
@@ -142,8 +151,6 @@ export interface ThemeConfig {
   highlight: string;
   highlightInk: string;
   changedCharge: string;
-  /** Charge-number colour for own pawns standing in an Empower token's line. */
-  empoweredCharge: string;
   danger: string;
   overlay: string;
   shadow: string;
@@ -151,7 +158,7 @@ export interface ThemeConfig {
 
 export interface UiConfig {
   turnBannerMs: number;
-  /** How long the computer's latest manoeuvre stays highlighted. */
+  /** How long the computer's latest move stays highlighted. */
   computerMoveHighlightMs: number;
   toastMs: number;
   combatToastMs: number;
@@ -170,13 +177,16 @@ export interface UiConfig {
   scoringFinishDelayMs: number;
   /** How long newly added kill-bonus circles pop before settling. */
   killBonusPopMs: number;
+  /** Turn-start AP advance/spawn animation timings. */
+  apShiftSlideMs: number;
+  apExpireFadeMs: number;
+  apSpawnPopMs: number;
 }
 
 export interface GameConfig {
   startingPlayer: PlayerId;
   boardSize: number;
   players: Record<PlayerId, PlayerConfig>;
-  tokens: Record<TokenType, TokenDefinition>;
   rules: RulesConfig;
   zones: ZonesConfig;
   theme: ThemeConfig;

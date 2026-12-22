@@ -1,7 +1,7 @@
 import { chooseComputerMove } from "../../src/ai.ts";
 import type { EvalWeights } from "../../src/ai.ts";
 import { CONFIG } from "../../src/config.ts";
-import { applyAction, createInitialState } from "../../src/engine.ts";
+import { applyMove, createInitialState } from "../../src/engine.ts";
 import type { PlayerId } from "../../src/types.ts";
 import { materialWinner, summarizeMaterial } from "./ga.ts";
 import type { MaterialSummary, Rng } from "./ga.ts";
@@ -26,7 +26,7 @@ export interface MatchOptions {
   depth: number;
   /** Fixed softmax temperature for both sides. */
   temperature: number;
-  /** Maximum number of individual manoeuvres before the match is capped. */
+  /** Maximum number of individual moves before the match is capped. */
   maxMoves: number;
   /** How to resolve a game that reaches maxMoves without a winner. */
   adjudicate: AdjudicationMode;
@@ -36,7 +36,7 @@ export interface MatchResult {
   /** Top or Bottom after late adjudication, or null for a draw. */
   winner: PlayerId | null;
   termination: MatchTermination;
-  /** Manoeuvres actually played (at most maxMoves). */
+  /** Moves actually played (at most maxMoves). */
   plies: number;
   material: MaterialSummary;
   /** Final scores at the moment the match ended or was capped. */
@@ -47,7 +47,7 @@ export interface MatchResult {
 /**
  * Play one training match. Search depth and temperature are held fixed for both
  * players and the search is not time-limited, so the only randomness is the
- * supplied RNG driving the root softmax. Each manoeuvre counts against the
+ * supplied RNG driving the root softmax. Each move counts against the
  * maxMoves cap (default 50).
  */
 export function playMatch(options: MatchOptions): MatchResult {
@@ -69,9 +69,9 @@ export function playMatch(options: MatchOptions): MatchResult {
       stalled = true;
       break;
     }
-    const applied = applyAction(state, search.move, CONFIG);
+    const applied = applyMove(state, search.move, CONFIG);
     if (!applied.ok) {
-      throw new Error(`Training AI produced an illegal manoeuvre: ${applied.error}`);
+      throw new Error(`Training AI produced an illegal move: ${applied.error}`);
     }
     state = applied.state;
     plies += 1;

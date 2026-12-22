@@ -1,13 +1,13 @@
 import type { EvalWeights } from "./ai.ts";
-import type { GameConfig, PlayerId, TokenType } from "./types.ts";
+import type { GameConfig, PlayerId } from "./types.ts";
 
 /**
  * ─────────────────────────────────────────────────────────────────────────────
  *  WarGame prototype — tunable configuration
  * ─────────────────────────────────────────────────────────────────────────────
  *  Everything that is meant to be tweaked while playtesting lives here:
- *  colours, the two players' starting pieces and hands, token behaviour values,
- *  rule switches and UI timing. After editing, run `npm run build`.
+ *  colours, the two players' starting pieces, action-point rules, zone values,
+ *  combat caps and UI timing. After editing, run `npm run build`.
  */
 
 // ── Player colours ───────────────────────────────────────────────────────────
@@ -30,12 +30,6 @@ const TOP_PLAYER = {
     { row: 0, col: 3, charges: 2 },
     { row: 0, col: 4, charges: 2 },
   ],
-  hand: [
-    "charge",
-    "attack",
-    "split",
-    "empower",
-  ] as TokenType[],
 };
 
 const BOTTOM_PLAYER = {
@@ -52,12 +46,6 @@ const BOTTOM_PLAYER = {
     { row: 5, col: 3, charges: 2 },
     { row: 5, col: 4, charges: 2 },
   ],
-  hand: [
-    "charge",
-    "attack",
-    "split",
-    "empower",
-  ] as TokenType[],
 };
 
 export const CONFIG: GameConfig = {
@@ -69,47 +57,32 @@ export const CONFIG: GameConfig = {
     bottom: BOTTOM_PLAYER,
   } satisfies Record<PlayerId, unknown>,
 
-  tokens: {
-    charge: {
-      name: "Charge",
-      passive: false,
-      description:
-        "Activate with a pawn in line with the token. That pawn gains 2 charges, up to the 6-charge maximum; a pawn already at 6 charges cannot be charged. The token is consumed.",
-    },
-    empower: {
-      name: "Empower",
-      passive: true,
-      description:
-        "Passive. Own pawns in line with the token on its shared board line show a highlighted charge number and add 2 power whenever they fight. Never consumed.",
-    },
-    attack: {
-      name: "Attack",
-      passive: false,
-      description:
-        "Activate with a pawn in line with the token. That pawn attacks an adjacent enemy pawn and both pawns deal damage equal to their own power to the rival pawn. The token is consumed.",
-    },
-    split: {
-      name: "Split",
-      passive: false,
-      description:
-        "Activate with a pawn in line with the token. The pawn splits into two along the board line it shares with the token; the original keeps the larger half. The token is consumed.",
-    },
-  },
-
   rules: {
-    manoeuvresPerTurn: 2,
-    chargeTokenGain: 2,
-    // Hard d6 cap on a pawn's own charges. Charge gains clamp to it and a
-    // maxed pawn cannot activate a Charge token. Empower still adds +2 power
-    // in combat, so a maxed empowered pawn fights with power 8.
+    // ── Turn structure ──────────────────────────────────────────────────────
+    movesPerTurn: 1, // free queen-like pawn move
+    shiftsPerTurn: 1, // free one-cell AP stack shift
+    actionsPerTurn: 1, // one paid Charge, Attack or Split
+    // ── Action points ───────────────────────────────────────────────────────
+    // New AP spawned at the start of the owner's turn, split as evenly as
+    // possible across the row and column tracks (row gets any odd extra).
+    apSpawnPerTurn: 2,
+    // Hard cap on one track cell; shifts that would exceed it are illegal.
+    apStackCap: 3,
+    // AP cost / minimum spend per action. Charge and Attack spend N >= cost;
+    // Split has a fixed cost.
+    actionCosts: {
+      charge: 1,
+      attack: 1,
+      split: 2,
+    },
+    // Charge: each AP spent adds this many charges (still capped below).
+    chargeGainPerAp: 1,
+    // Attack: the attacker adds this much power per AP spent beyond the first.
+    // With 1 the bonus is +(N - 1) power; with 2 it is +2 * (N - 1).
+    attackBonusPerAp: 1,
+    // Hard d6 cap on a pawn's own charges. Charge gains clamp to it.
     maxPawnCharges: 6,
-    empowerBonus: 2,
     splitMinCharges: 2,
-    // A split token spawns the new pawn along the board line it lines up with:
-    //   ACTION_ROW token    -> pawn's column
-    //   ACTION_COLUMN token -> pawn's row
-    // "action-cell" is kept as an alternate rule that reverses the two axes.
-    splitTokenAxis: "aligned",
   },
 
   zones: {
@@ -146,7 +119,6 @@ export const CONFIG: GameConfig = {
     highlight: "#ffd84d",
     highlightInk: "#241c04",
     changedCharge: "#fff07c",
-    empoweredCharge: "#a6ffdf",
     danger: "#ff7a7a",
     overlay: "rgba(4, 8, 16, 0.78)",
     shadow: "rgba(0, 0, 0, 0.45)",
@@ -158,7 +130,7 @@ export const CONFIG: GameConfig = {
     toastMs: 2000,
     combatToastMs: 3400,
     historyLimit: 40,
-    maxBoardPx: 460,
+    maxBoardPx: 520,
     scoringStartDelayMs: 260,
     scoringZoneDelayMs: 80,
     scoringCircleDelayMs: 150,
@@ -166,6 +138,9 @@ export const CONFIG: GameConfig = {
     scoringValueChangeMs: 460,
     scoringFinishDelayMs: 380,
     killBonusPopMs: 620,
+    apShiftSlideMs: 360,
+    apExpireFadeMs: 420,
+    apSpawnPopMs: 380,
   },
 };
 
@@ -177,17 +152,16 @@ export function otherPlayer(player: PlayerId): PlayerId {
 
 /**
  * Minimax search limits and position-evaluation weights for the computer.
- * Weights are in "charge points" (one pawn charge = 100). The positional and
- * token weights are inherited from the previous training run
- * (2026-12-18T11-36-42-121Z-1396, trained before zones existed) with the
- * retired movement-token entries removed; the score and zone weights are
- * hand-picked starting values. Retrain with the current ruleset and at least
- * one full round of search depth (4 manoeuvres) for weights tuned to zones.
- * The search limits and sampling temperature remain hand-picked for normal play.
+ * Weights are in "charge points" (one pawn charge = 100). The positional
+ * weights are inherited from the previous training run
+ * (2026-12-18T11-36-42-121Z-1396) with the retired token entries removed; the
+ * AP, score and zone weights are hand-picked starting values. Retrain with the
+ * current ruleset using the genetic-training lab for tuned weights. Search
+ * limits and sampling temperature remain hand-picked for normal play.
  */
 export const AI_CONFIG: {
   label: string;
-  /** Maximum search depth in manoeuvres (plies); one full round is 4 plies. */
+  /** Maximum search depth in plies (individual moves); one full round is more. */
   maxDepth: number;
   /** Soft thinking-time budget per move in milliseconds. */
   timeBudgetMs: number;
@@ -209,32 +183,13 @@ export const AI_CONFIG: {
   moveDelayMs: 550,
   temperature: 0,
   weights: {
-	  "charge": 127.2888777747878,
-	  "pawn": 367.21781352940616,
-	  "advancement": 12.385061662722013,
-	  "centerColumn": 3.296382961933229,
-	  "score": 493.8598210204262,
-	  "zoneControl": 186.87487808946534,
-	  "zoneCharge": 25,
-	  "empowerPower": 29.265046464986497,
-	  "tokenInHand": {
-	    "charge": 9.51713797248536,
-	    "attack": 119.07880006796232,
-	    "split": 46.99622243370254,
-	    "empower": 24.743805490509654
-	  },
-	  "tokenActive": {
-	    "charge": 88.43386904582574,
-	    "attack": 35.31939852273535,
-	    "split": 120.31600380327085,
-	    "empower": 9.418040809444182
-	  },
-	  "tokenConsumed": {
-	    "charge": 37.01369370588679,
-	    "attack": 1.4156792328113124,
-	    "split": 17.913897462978365,
-	    "empower": 2.53846083272104
-	  },
-	  "tokenAligned": 1.009102862964903
-	},
+    charge: 127.2888777747878,
+    pawn: 367.21781352940616,
+    advancement: 12.385061662722013,
+    centerColumn: 3.296382961933229,
+    score: 493.8598210204262,
+    zoneControl: 186.87487808946534,
+    zoneCharge: 25,
+    ap: 55,
+  },
 };

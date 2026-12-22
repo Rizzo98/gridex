@@ -183,13 +183,13 @@ export const AI_CONFIG: {
   moveDelayMs: 550,
   temperature: 0,
   weights: {
-    charge: 127.2888777747878,
-    pawn: 367.21781352940616,
-    advancement: 12.385061662722013,
-    centerColumn: 3.296382961933229,
-    score: 493.8598210204262,
-    zoneControl: 186.87487808946534,
-    zoneCharge: 25,
-    ap: 55,
-  },
+	  "charge": 294.0102795434468,
+	  "pawn": 190.13405965889785,
+	  "advancement": 12.736820435772184,
+	  "centerColumn": 5.481290308278921,
+	  "score": 227.46730013927797,
+	  "zoneControl": 260.9486308082708,
+	  "zoneCharge": 37.060595349486825,
+	  "ap": 86.56076359102609
+	}
 };

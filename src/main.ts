@@ -41,6 +41,7 @@ import {
 } from "./net.ts";
 import {
   PROTOCOL_VERSION,
+  SIDE_TAKEN_ERROR,
   buildInviteUrl,
   matchCodeFromInput,
   normalizeMatchCode,
@@ -52,6 +53,7 @@ import {
   type WelcomeMessage,
 } from "./protocol.ts";
 import { applyTheme } from "./theme.ts";
+import { PLAYER_IDS } from "./types.ts";
 import type {
   ApSpend,
   ApStack,
@@ -187,10 +189,6 @@ interface ComputerMoveHighlight {
   description: string;
 }
 
-const HOST_SIDE: PlayerId = "bottom";
-const GUEST_SIDE: PlayerId = "top";
-const SOLO_HUMAN_SIDE: PlayerId = "bottom";
-
 let game: GameState = createInitialState(CONFIG);
 let mode: Mode | null = null;
 let spendState: SpendState | null = null;
@@ -269,9 +267,30 @@ function isGuest(): boolean {
   return playContext.kind === "online" && playContext.role === "guest";
 }
 
+/** The history entry at the start of the human's most recent turn, if any. */
+function soloRollbackIndex(): number {
+  if (playContext.kind !== "solo") return -1;
+  for (let index = history.length - 1; index >= 0; index -= 1) {
+    const previous = history[index];
+    if (
+      previous &&
+      previous.currentPlayer === playContext.humanSide &&
+      previous.movesLeft === CONFIG.rules.movesPerTurn &&
+      previous.shiftsLeft === CONFIG.rules.shiftsPerTurn &&
+      previous.actionsLeft === CONFIG.rules.actionsPerTurn &&
+      previous.winner === null
+    ) {
+      return index;
+    }
+  }
+  return -1;
+}
+
 /** History is local on the host (and in pass-and-play); the guest gets a flag from the host. */
 function hasUndoAvailable(): boolean {
-  return isGuest() ? onlineCanUndo : history.length > 0;
+  if (isGuest()) return onlineCanUndo;
+  if (playContext.kind === "solo") return soloRollbackIndex() >= 0;
+  return history.length > 0;
 }
 
 function guestIsWaiting(): boolean {
@@ -1912,6 +1931,91 @@ function makeButton(className: string, label: string, onClick: () => void): HTML
   return button;
 }
 
+interface SideChoiceOptions {
+  kicker: string;
+  title: string;
+  text: string;
+  actionVerb: string;
+  /** Side already held by the host, shown disabled when a guest joins. */
+  unavailable?: PlayerId | null;
+  notice?: string;
+  onChoose: (side: PlayerId) => void;
+  onBack: () => void;
+}
+
+function openSideChoice(options: SideChoiceOptions): void {
+  const content = make("div", "modal-content side-modal");
+  content.append(
+    make("span", "modal-kicker", options.kicker),
+    make("h2", "modal-title", options.title),
+    make("p", "modal-text", options.text),
+  );
+  if (options.notice) {
+    content.appendChild(make("p", "home-notice is-error", options.notice));
+  }
+
+  const choices = make("div", "side-choices");
+  for (const side of PLAYER_IDS) {
+    const unavailable = options.unavailable === side;
+    const button = make("button", `btn btn-secondary side-choice player-${side}`);
+    button.type = "button";
+    button.disabled = unavailable;
+
+    const swatch = make("span", "side-choice-swatch");
+    swatch.setAttribute("aria-hidden", "true");
+    const copy = make("span", "side-choice-copy");
+    copy.append(
+      make("span", "side-choice-label", `${options.actionVerb} ${playerLabel(side)}`),
+      make(
+        "span",
+        "side-choice-detail",
+        unavailable
+          ? "Taken by the host"
+          : side === CONFIG.startingPlayer
+            ? "Moves first"
+            : "Moves second",
+      ),
+    );
+    button.append(swatch, copy);
+    button.addEventListener("click", () => {
+      if (button.disabled) return;
+      options.onChoose(side);
+    });
+    choices.appendChild(button);
+  }
+  content.appendChild(choices);
+
+  const actions = make("div", "modal-actions");
+  actions.appendChild(makeButton("btn btn-ghost", "Back", options.onBack));
+  content.appendChild(actions);
+
+  openModal(content, { dismissible: false, label: options.title });
+}
+
+function openSoloSideChoice(): void {
+  openSideChoice({
+    kicker: "Single player",
+    title: "Choose your side",
+    text: "Pick the side you want to play. The computer takes the other side.",
+    actionVerb: "Play as",
+    onChoose: (side) => startSoloGame(side),
+    onBack: () => showHome(),
+  });
+}
+
+function openHostSideChoice(): void {
+  openSideChoice({
+    kicker: "Online match",
+    title: "Choose your side",
+    text: "Pick the side you want to play. Your opponent takes the other side.",
+    actionVerb: "Play as",
+    onChoose: (side) => {
+      void createOnlineMatch(side);
+    },
+    onBack: () => showHome(),
+  });
+}
+
 function openResetConfirm(): void {
   if (modalOpen) return;
   const guestReset = isGuest();
@@ -2037,10 +2141,13 @@ function clearInviteQuery(): void {
 }
 
 function renderSessionBar(): void {
-  // Presentation only: an online guest sees the board rotated and their hand below it.
-  // Local pass-and-play keeps the shared screen's fixed top/bottom layout.
+  // Presentation only: a Top player sees the board rotated so their army sits
+  // at the near edge. Local pass-and-play keeps the shared screen's fixed layout.
   app.dataset.perspective =
-    playContext.kind === "online" && playContext.side === "top" ? "top" : "bottom";
+    (playContext.kind === "online" && playContext.side === "top") ||
+    (playContext.kind === "solo" && playContext.humanSide === "top")
+      ? "top"
+      : "bottom";
   if (playContext.kind === "home") {
     onlineBar.hidden = true;
     onlineLabel.textContent = "";
@@ -2203,12 +2310,12 @@ function showHome(options: { prefillCode?: string; notice?: string } = {}): void
   const actions = make("div", "home-actions");
   actions.appendChild(
     makeButton("btn btn-primary", "Play against computer", () => {
-      startSoloGame();
+      openSoloSideChoice();
     }),
   );
   actions.appendChild(
     makeButton("btn btn-secondary", "Create online match", () => {
-      void createOnlineMatch();
+      openHostSideChoice();
     }),
   );
   actions.appendChild(
@@ -2271,7 +2378,7 @@ function startLocalGame(): void {
   showTurnBanner(game.currentPlayer);
 }
 
-function startSoloGame(): void {
+function startSoloGame(humanSide: PlayerId): void {
   cancelPendingSetup();
   cancelComputerMove();
   waitingForHost = false;
@@ -2279,8 +2386,8 @@ function startSoloGame(): void {
   mode = null;
   playContext = {
     kind: "solo",
-    humanSide: SOLO_HUMAN_SIDE,
-    computerSide: otherPlayer(SOLO_HUMAN_SIDE),
+    humanSide,
+    computerSide: otherPlayer(humanSide),
   };
   closePopover();
   dismissSpend();
@@ -2297,13 +2404,17 @@ function startSoloGame(): void {
   scheduleComputerMoveIfNeeded();
 }
 
-function showHostLobby(host: HostLink): void {
+function showHostLobby(host: HostLink, hostSide: PlayerId): void {
   const inviteUrl = buildInviteUrl(window.location.href, host.code);
   const content = make("div", "modal-content lobby-modal");
   content.append(
     make("span", "modal-kicker", "Online match"),
     make("h2", "modal-title", "Waiting for opponent"),
-    make("p", "modal-text", "Share this code or send the invite link to a friend."),
+    make(
+      "p",
+      "modal-text",
+      `You will play as ${playerLabel(hostSide)}; your opponent will be ${playerLabel(otherPlayer(hostSide))}. Share this code or send the invite link to a friend.`,
+    ),
     make("div", "match-code", host.code),
   );
 
@@ -2353,7 +2464,7 @@ function showHostLobby(host: HostLink): void {
   openModal(content, { dismissible: false, label: "Waiting for opponent" });
 }
 
-function startHostSession(host: HostLink): void {
+function startHostSession(host: HostLink, hostSide: PlayerId): void {
   pendingHost = null;
   cancelComputerMove();
   closePopover();
@@ -2372,7 +2483,7 @@ function startHostSession(host: HostLink): void {
     role: "host",
     code: host.code,
     link: host,
-    side: HOST_SIDE,
+    side: hostSide,
   };
   host.send({
     t: "welcome",
@@ -2387,7 +2498,7 @@ function startHostSession(host: HostLink): void {
   showTurnBanner(game.currentPlayer);
 }
 
-function startGuestSession(link: GuestLink, welcome: WelcomeMessage): void {
+function startGuestSession(link: GuestLink, welcome: WelcomeMessage, side: PlayerId): void {
   cancelComputerMove();
   closePopover();
   dismissSpend();
@@ -2405,19 +2516,19 @@ function startGuestSession(link: GuestLink, welcome: WelcomeMessage): void {
     role: "guest",
     code: link.code,
     link,
-    side: GUEST_SIDE,
+    side,
   };
   clearInviteQuery();
   render();
   showTurnBanner(game.currentPlayer);
 }
 
-async function createOnlineMatch(): Promise<void> {
+async function createOnlineMatch(hostSide: PlayerId): Promise<void> {
   const attempt = beginAttempt("Creating match", "Reserving a match code and opening a lobby…");
   const events: HostEvents = {
     onGuestJoined: () => {
       if (!pendingHost) return;
-      startHostSession(pendingHost);
+      startHostSession(pendingHost, hostSide);
     },
     onGuestMessage: (message) => {
       if (isHost()) handleClientMessage(message);
@@ -2428,14 +2539,14 @@ async function createOnlineMatch(): Promise<void> {
   };
 
   try {
-    const host = await createHostLink(events, attempt.controller.signal);
+    const host = await createHostLink(events, hostSide, attempt.controller.signal);
     if (pendingAttempt !== attempt) {
       host.close();
       return;
     }
     pendingAttempt = null;
     pendingHost = host;
-    showHostLobby(host);
+    showHostLobby(host, hostSide);
   } catch (error) {
     if (pendingAttempt !== attempt) return;
     pendingAttempt = null;
@@ -2449,7 +2560,7 @@ async function createOnlineMatch(): Promise<void> {
   }
 }
 
-async function joinOnlineMatch(rawCode: string): Promise<void> {
+function joinOnlineMatch(rawCode: string): void {
   const code = matchCodeFromInput(rawCode);
   if (!code) {
     showHome({
@@ -2458,8 +2569,32 @@ async function joinOnlineMatch(rawCode: string): Promise<void> {
     });
     return;
   }
+  showJoinSideChoice(code);
+}
 
-  const attempt = beginAttempt("Joining match", `Connecting to match ${code}…`);
+function showJoinSideChoice(
+  code: string,
+  options: { unavailable?: PlayerId | null; notice?: string } = {},
+): void {
+  openSideChoice({
+    kicker: `Match ${code}`,
+    title: "Choose your side",
+    text: "Pick the side you want to play. If the host already took it, you'll be asked to pick the other one.",
+    actionVerb: "Join as",
+    unavailable: options.unavailable,
+    notice: options.notice,
+    onChoose: (side) => {
+      void connectToOnlineMatch(code, side);
+    },
+    onBack: () => showHome({ prefillCode: code }),
+  });
+}
+
+async function connectToOnlineMatch(code: string, side: PlayerId): Promise<void> {
+  const attempt = beginAttempt(
+    "Joining match",
+    `Connecting to match ${code} as ${playerLabel(side)}…`,
+  );
   const events: GuestEvents = {
     onMessage: (message) => {
       if (isGuest()) handleHostMessage(message);
@@ -2470,13 +2605,13 @@ async function joinOnlineMatch(rawCode: string): Promise<void> {
   };
 
   try {
-    const joined = await joinMatch(code, events, attempt.controller.signal);
+    const joined = await joinMatch(code, side, events, attempt.controller.signal);
     if (pendingAttempt !== attempt) {
       joined.link.close();
       return;
     }
     pendingAttempt = null;
-    startGuestSession(joined.link, joined.welcome);
+    startGuestSession(joined.link, joined.welcome, side);
   } catch (error) {
     if (pendingAttempt !== attempt) return;
     pendingAttempt = null;
@@ -2484,9 +2619,15 @@ async function joinOnlineMatch(rawCode: string): Promise<void> {
       showHome();
       return;
     }
+    const message =
+      error instanceof Error ? error.message : "Couldn't join that match. Try again.";
+    if (message === SIDE_TAKEN_ERROR) {
+      showJoinSideChoice(code, { unavailable: side, notice: message });
+      return;
+    }
     showHome({
       prefillCode: code,
-      notice: error instanceof Error ? error.message : "Couldn't join that match. Try again.",
+      notice: message,
     });
   }
 }
@@ -3190,26 +3331,15 @@ function undoLast(): void {
   }
 
   if (context.kind === "solo") {
-    cancelComputerMove();
-    if (history.length === 0) return;
     // Roll back to the start of the human's most recent turn, undoing both
     // the computer's reply and any moves the human had already made in the
     // current turn, so the computer does not immediately replay its move.
-    let previous = history.pop();
-    while (
-      history.length > 0 &&
-      previous !== undefined &&
-      !(
-        previous.currentPlayer === context.humanSide &&
-        previous.movesLeft === CONFIG.rules.movesPerTurn &&
-        previous.shiftsLeft === CONFIG.rules.shiftsPerTurn &&
-        previous.actionsLeft === CONFIG.rules.actionsPerTurn &&
-        previous.winner === null
-      )
-    ) {
-      previous = history.pop();
-    }
+    const rollbackIndex = soloRollbackIndex();
+    if (rollbackIndex < 0) return;
+    const previous = history[rollbackIndex];
     if (!previous) return;
+    cancelComputerMove();
+    history.length = rollbackIndex;
     closePopover();
     dismissSpend();
     closeModal();

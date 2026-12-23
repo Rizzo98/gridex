@@ -6,6 +6,7 @@ import Peer from "peerjs";
 import type { DataConnection } from "peerjs";
 import {
   PROTOCOL_VERSION,
+  SIDE_TAKEN_ERROR,
   generateMatchCode,
   isHeartbeatMessage,
   isValidMatchCode,
@@ -20,6 +21,7 @@ import {
   type HostMessage,
   type WelcomeMessage,
 } from "./protocol.ts";
+import type { PlayerId } from "./types.ts";
 
 export interface HostEvents {
   /** The guest completed the join handshake. The host should now send a welcome snapshot. */
@@ -206,7 +208,11 @@ function describeJoinFailure(error: PeerFailure): string {
  * Reserve a fresh match code and wait for a guest. Retries automatically on the
  * very unlikely event that the generated peer ID is already taken.
  */
-export function createHostLink(events: HostEvents, signal?: AbortSignal): Promise<HostLink> {
+export function createHostLink(
+  events: HostEvents,
+  hostSide: PlayerId,
+  signal?: AbortSignal,
+): Promise<HostLink> {
   return new Promise((resolve, reject) => {
     if (signal?.aborted) {
       reject(cancelledError());
@@ -281,7 +287,7 @@ export function createHostLink(events: HostEvents, signal?: AbortSignal): Promis
         }
         finished = true;
         cleanupSignal();
-        resolve(new HostLink(peer, code, events));
+        resolve(new HostLink(peer, code, events, hostSide));
       });
     };
 
@@ -293,14 +299,16 @@ export class HostLink {
   readonly code: string;
   private readonly peer: Peer;
   private readonly events: HostEvents;
+  private readonly hostSide: PlayerId;
   private guest: DataConnection | null = null;
   private liveness: LinkLiveness | null = null;
   private closed = false;
 
-  constructor(peer: Peer, code: string, events: HostEvents) {
+  constructor(peer: Peer, code: string, events: HostEvents, hostSide: PlayerId) {
     this.peer = peer;
     this.code = code;
     this.events = events;
+    this.hostSide = hostSide;
     peer.on("connection", this.handleConnection);
     peer.on("error", this.handlePeerError);
   }
@@ -350,6 +358,10 @@ export class HostLink {
             conn,
             "This match is running a different version of the game. Refresh both pages and try again.",
           );
+          return;
+        }
+        if (message.side === this.hostSide) {
+          this.rejectConnection(conn, SIDE_TAKEN_ERROR);
           return;
         }
         if (this.guest) {
@@ -492,6 +504,7 @@ export class HostLink {
  */
 export function joinMatch(
   rawCode: string,
+  guestSide: PlayerId,
   events: GuestEvents,
   signal?: AbortSignal,
 ): Promise<JoinedMatch> {
@@ -573,7 +586,12 @@ export function joinMatch(
       const handleOpen = (): void => {
         if (settled) return;
         try {
-          connection.send({ t: "join", v: PROTOCOL_VERSION, code } satisfies ClientMessage);
+          connection.send({
+            t: "join",
+            v: PROTOCOL_VERSION,
+            code,
+            side: guestSide,
+          } satisfies ClientMessage);
         } catch {
           fail("Couldn't reach the host. Check the code and try again.");
         }

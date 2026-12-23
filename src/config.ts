@@ -93,7 +93,7 @@ export const CONFIG: GameConfig = {
     // nine zones worth points.
     values: [
       [0, 0, 0],
-      [2, 3, 2],
+      [1, 2, 1],
       [0, 0, 0],
     ],
     // Each pawn destroyed in combat adds +1 to its zone, up to this cap
@@ -102,7 +102,7 @@ export const CONFIG: GameConfig = {
     // +1 when the zone has no pawns, unchanged on an occupied tie.
     killBonusCap: 5,
     // First player to reach this score at end-of-round scoring wins.
-    winScore: 20,
+    winScore: 30,
   },
 
   theme: {

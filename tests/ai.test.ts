@@ -376,9 +376,9 @@ test("evaluateState values scoreboard points and zone control", () => {
   assert.equal(evaluateState(scored, CONFIG, "top", scoreWeights), -5);
 
   const zoneWeights = { ...zeroWeights, zoneControl: 100 };
-  // Bottom leads the centre zone (2 charges vs 1, worth 3).
-  assert.equal(evaluateState(base, CONFIG, "bottom", zoneWeights), 300);
-  assert.equal(evaluateState(base, CONFIG, "top", zoneWeights), -300);
+  // Bottom leads the centre zone (2 charges vs 1, worth 2).
+  assert.equal(evaluateState(base, CONFIG, "bottom", zoneWeights), 200);
+  assert.equal(evaluateState(base, CONFIG, "top", zoneWeights), -200);
 
   const tied = cloneGameState(base);
   const topPawn = tied.pawns.find((item) => item.owner === "top");

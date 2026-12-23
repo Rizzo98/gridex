@@ -597,8 +597,8 @@ test("combat is otherwise unchanged: simultaneous damage, both can die, kill bon
   assert.equal(result.state.winner, "draw");
   assert.deepEqual(result.events, [{ type: "draw" }]);
   // The two pawns die in different zones; each zone's kill bonus goes up by 1.
-  assert.equal(getZoneValue(result.state, getZoneIndexAt(2, 1, config), config), 3);
-  assert.equal(getZoneValue(result.state, getZoneIndexAt(3, 2, config), config), 4);
+  assert.equal(getZoneValue(result.state, getZoneIndexAt(2, 1, config), config), 2);
+  assert.equal(getZoneValue(result.state, getZoneIndexAt(3, 2, config), config), 3);
 });
 
 test("Attack needs an action, an adjacent enemy and at least one AP", () => {
@@ -926,12 +926,12 @@ test("a full round scores dominant zones and updates zone values", () => {
   const scored = afterBottom.state.currentPlayer === "top";
   assert.equal(scored, true);
   assert.equal(afterTop.state.currentPlayer, "bottom");
-  // Center zone (index 4, value 3) goes to bottom; top-left (index 0, value 0)
+  // Center zone (index 4, value 2) goes to bottom; top-left (index 0, value 0)
   // is won by top but worth 0; empty zones grow.
-  assert.equal(afterTop.state.scores.bottom, 3);
+  assert.equal(afterTop.state.scores.bottom, 2);
   assert.equal(afterTop.state.scores.top, 0);
   assert.equal(getZoneController(afterTop.state, 4, config), "bottom");
-  assert.equal(getZoneValue(afterTop.state, 4, config), 2);
+  assert.equal(getZoneValue(afterTop.state, 4, config), 1);
   assert.equal(getZoneValue(afterTop.state, 0, config), 0);
   assert.equal(getZoneValue(afterTop.state, 1, config), 1);
 });

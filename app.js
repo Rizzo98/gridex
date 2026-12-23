@@ -732,7 +732,7 @@
       // nine zones worth points.
       values: [
         [0, 0, 0],
-        [2, 3, 2],
+        [1, 2, 1],
         [0, 0, 0]
       ],
       // Each pawn destroyed in combat adds +1 to its zone, up to this cap
@@ -741,7 +741,7 @@
       // +1 when the zone has no pawns, unchanged on an occupied tie.
       killBonusCap: 5,
       // First player to reach this score at end-of-round scoring wins.
-      winScore: 20
+      winScore: 30
     },
     theme: {
       background: "#0a101c",
@@ -790,14 +790,14 @@
     moveDelayMs: 550,
     temperature: 0,
     weights: {
-      charge: 127.2888777747878,
-      pawn: 367.21781352940616,
-      advancement: 12.385061662722013,
-      centerColumn: 3.296382961933229,
-      score: 493.8598210204262,
-      zoneControl: 186.87487808946534,
-      zoneCharge: 25,
-      ap: 55
+      "charge": 294.0102795434468,
+      "pawn": 190.13405965889785,
+      "advancement": 12.736820435772184,
+      "centerColumn": 5.481290308278921,
+      "score": 227.46730013927797,
+      "zoneControl": 260.9486308082708,
+      "zoneCharge": 37.060595349486825,
+      "ap": 86.56076359102609
     }
   };
 
@@ -6126,10 +6126,11 @@
   var $dd0187d7f28e386f$export$2e2bcd8739ae039 = (0, $416260bce337df90$export$ecd1fc136c422448);
 
   // src/protocol.ts
-  var PROTOCOL_VERSION = 5;
-  var MATCH_PEER_PREFIX = "wargame-v5-";
+  var PROTOCOL_VERSION = 6;
+  var MATCH_PEER_PREFIX = "wargame-v6-";
   var MATCH_CODE_LENGTH = 6;
   var MATCH_CODE_ALPHABET = "ABCDEFGHJKMNPQRSTUVWXYZ23456789";
+  var SIDE_TAKEN_ERROR = "That side is already taken by the host. Choose the other side.";
   function generateMatchCode(random = Math.random) {
     let code = "";
     for (let index = 0; index < MATCH_CODE_LENGTH; index += 1) {
@@ -6336,8 +6337,15 @@
     if (!isRecord(value) || typeof value.t !== "string") return null;
     switch (value.t) {
       case "join": {
-        if (typeof value.v !== "number" || typeof value.code !== "string") return null;
-        return { t: "join", v: value.v, code: normalizeMatchCode(value.code) };
+        if (typeof value.v !== "number" || typeof value.code !== "string" || !isPlayerId(value.side)) {
+          return null;
+        }
+        return {
+          t: "join",
+          v: value.v,
+          code: normalizeMatchCode(value.code),
+          side: value.side
+        };
       }
       case "action": {
         const action = parseMove(value.action);
@@ -6528,7 +6536,7 @@
       error
     );
   }
-  function createHostLink(events, signal) {
+  function createHostLink(events, hostSide, signal) {
     return new Promise((resolve, reject) => {
       if (signal?.aborted) {
         reject(cancelledError());
@@ -6593,17 +6601,18 @@
           }
           finished = true;
           cleanupSignal();
-          resolve(new HostLink(peer, code, events));
+          resolve(new HostLink(peer, code, events, hostSide));
         });
       };
       attempt();
     });
   }
   var HostLink = class {
-    constructor(peer, code, events) {
+    constructor(peer, code, events, hostSide) {
       __publicField(this, "code");
       __publicField(this, "peer");
       __publicField(this, "events");
+      __publicField(this, "hostSide");
       __publicField(this, "guest", null);
       __publicField(this, "liveness", null);
       __publicField(this, "closed", false);
@@ -6645,6 +6654,10 @@
                 conn,
                 "This match is running a different version of the game. Refresh both pages and try again."
               );
+              return;
+            }
+            if (message.side === this.hostSide) {
+              this.rejectConnection(conn, SIDE_TAKEN_ERROR);
               return;
             }
             if (this.guest) {
@@ -6690,6 +6703,7 @@
       this.peer = peer;
       this.code = code;
       this.events = events;
+      this.hostSide = hostSide;
       peer.on("connection", this.handleConnection);
       peer.on("error", this.handlePeerError);
     }
@@ -6765,7 +6779,7 @@
       }
     }
   };
-  function joinMatch(rawCode, events, signal) {
+  function joinMatch(rawCode, guestSide, events, signal) {
     return new Promise((resolve, reject) => {
       const code = normalizeMatchCode(rawCode);
       if (!isValidMatchCode(code)) {
@@ -6833,7 +6847,12 @@
         const handleOpen = () => {
           if (settled) return;
           try {
-            connection.send({ t: "join", v: PROTOCOL_VERSION, code });
+            connection.send({
+              t: "join",
+              v: PROTOCOL_VERSION,
+              code,
+              side: guestSide
+            });
           } catch {
             fail2("Couldn't reach the host. Check the code and try again.");
           }
@@ -7070,9 +7089,6 @@
   var onlineBar = requireElement("#onlineBar");
   var onlineLabel = requireElement("#onlineLabel");
   var leaveMatchBtn = requireElement("#leaveMatchBtn");
-  var HOST_SIDE = "bottom";
-  var GUEST_SIDE = "top";
-  var SOLO_HUMAN_SIDE = "bottom";
   var game = createInitialState(CONFIG);
   var mode = null;
   var spendState = null;
@@ -7120,8 +7136,20 @@
   function isGuest() {
     return playContext.kind === "online" && playContext.role === "guest";
   }
+  function soloRollbackIndex() {
+    if (playContext.kind !== "solo") return -1;
+    for (let index = history.length - 1; index >= 0; index -= 1) {
+      const previous = history[index];
+      if (previous && previous.currentPlayer === playContext.humanSide && previous.movesLeft === CONFIG.rules.movesPerTurn && previous.shiftsLeft === CONFIG.rules.shiftsPerTurn && previous.actionsLeft === CONFIG.rules.actionsPerTurn && previous.winner === null) {
+        return index;
+      }
+    }
+    return -1;
+  }
   function hasUndoAvailable() {
-    return isGuest() ? onlineCanUndo : history.length > 0;
+    if (isGuest()) return onlineCanUndo;
+    if (playContext.kind === "solo") return soloRollbackIndex() >= 0;
+    return history.length > 0;
   }
   function guestIsWaiting() {
     return isGuest() && waitingForHost;
@@ -8426,6 +8454,68 @@
     button.addEventListener("click", onClick);
     return button;
   }
+  function openSideChoice(options) {
+    const content = make("div", "modal-content side-modal");
+    content.append(
+      make("span", "modal-kicker", options.kicker),
+      make("h2", "modal-title", options.title),
+      make("p", "modal-text", options.text)
+    );
+    if (options.notice) {
+      content.appendChild(make("p", "home-notice is-error", options.notice));
+    }
+    const choices = make("div", "side-choices");
+    for (const side of PLAYER_IDS) {
+      const unavailable = options.unavailable === side;
+      const button = make("button", `btn btn-secondary side-choice player-${side}`);
+      button.type = "button";
+      button.disabled = unavailable;
+      const swatch = make("span", "side-choice-swatch");
+      swatch.setAttribute("aria-hidden", "true");
+      const copy = make("span", "side-choice-copy");
+      copy.append(
+        make("span", "side-choice-label", `${options.actionVerb} ${playerLabel(side)}`),
+        make(
+          "span",
+          "side-choice-detail",
+          unavailable ? "Taken by the host" : side === CONFIG.startingPlayer ? "Moves first" : "Moves second"
+        )
+      );
+      button.append(swatch, copy);
+      button.addEventListener("click", () => {
+        if (button.disabled) return;
+        options.onChoose(side);
+      });
+      choices.appendChild(button);
+    }
+    content.appendChild(choices);
+    const actions = make("div", "modal-actions");
+    actions.appendChild(makeButton("btn btn-ghost", "Back", options.onBack));
+    content.appendChild(actions);
+    openModal(content, { dismissible: false, label: options.title });
+  }
+  function openSoloSideChoice() {
+    openSideChoice({
+      kicker: "Single player",
+      title: "Choose your side",
+      text: "Pick the side you want to play. The computer takes the other side.",
+      actionVerb: "Play as",
+      onChoose: (side) => startSoloGame(side),
+      onBack: () => showHome()
+    });
+  }
+  function openHostSideChoice() {
+    openSideChoice({
+      kicker: "Online match",
+      title: "Choose your side",
+      text: "Pick the side you want to play. Your opponent takes the other side.",
+      actionVerb: "Play as",
+      onChoose: (side) => {
+        void createOnlineMatch(side);
+      },
+      onBack: () => showHome()
+    });
+  }
   function openResetConfirm() {
     if (modalOpen) return;
     const guestReset = isGuest();
@@ -8503,7 +8593,7 @@
     }
   }
   function renderSessionBar() {
-    app.dataset.perspective = playContext.kind === "online" && playContext.side === "top" ? "top" : "bottom";
+    app.dataset.perspective = playContext.kind === "online" && playContext.side === "top" || playContext.kind === "solo" && playContext.humanSide === "top" ? "top" : "bottom";
     if (playContext.kind === "home") {
       onlineBar.hidden = true;
       onlineLabel.textContent = "";
@@ -8648,12 +8738,12 @@
     const actions = make("div", "home-actions");
     actions.appendChild(
       makeButton("btn btn-primary", "Play against computer", () => {
-        startSoloGame();
+        openSoloSideChoice();
       })
     );
     actions.appendChild(
       makeButton("btn btn-secondary", "Create online match", () => {
-        void createOnlineMatch();
+        openHostSideChoice();
       })
     );
     actions.appendChild(
@@ -8713,7 +8803,7 @@
     animateOpeningApSpawn();
     showTurnBanner(game.currentPlayer);
   }
-  function startSoloGame() {
+  function startSoloGame(humanSide) {
     cancelPendingSetup();
     cancelComputerMove();
     waitingForHost = false;
@@ -8721,8 +8811,8 @@
     mode = null;
     playContext = {
       kind: "solo",
-      humanSide: SOLO_HUMAN_SIDE,
-      computerSide: otherPlayer(SOLO_HUMAN_SIDE)
+      humanSide,
+      computerSide: otherPlayer(humanSide)
     };
     closePopover();
     dismissSpend();
@@ -8738,13 +8828,17 @@
     showTurnBanner(game.currentPlayer);
     scheduleComputerMoveIfNeeded();
   }
-  function showHostLobby(host) {
+  function showHostLobby(host, hostSide) {
     const inviteUrl = buildInviteUrl(window.location.href, host.code);
     const content = make("div", "modal-content lobby-modal");
     content.append(
       make("span", "modal-kicker", "Online match"),
       make("h2", "modal-title", "Waiting for opponent"),
-      make("p", "modal-text", "Share this code or send the invite link to a friend."),
+      make(
+        "p",
+        "modal-text",
+        `You will play as ${playerLabel(hostSide)}; your opponent will be ${playerLabel(otherPlayer(hostSide))}. Share this code or send the invite link to a friend.`
+      ),
       make("div", "match-code", host.code)
     );
     const hostname = window.location.hostname;
@@ -8785,7 +8879,7 @@
     );
     openModal(content, { dismissible: false, label: "Waiting for opponent" });
   }
-  function startHostSession(host) {
+  function startHostSession(host, hostSide) {
     pendingHost = null;
     cancelComputerMove();
     closePopover();
@@ -8804,7 +8898,7 @@
       role: "host",
       code: host.code,
       link: host,
-      side: HOST_SIDE
+      side: hostSide
     };
     host.send({
       t: "welcome",
@@ -8818,7 +8912,7 @@
     animateOpeningApSpawn();
     showTurnBanner(game.currentPlayer);
   }
-  function startGuestSession(link, welcome) {
+  function startGuestSession(link, welcome, side) {
     cancelComputerMove();
     closePopover();
     dismissSpend();
@@ -8836,18 +8930,18 @@
       role: "guest",
       code: link.code,
       link,
-      side: GUEST_SIDE
+      side
     };
     clearInviteQuery();
     render();
     showTurnBanner(game.currentPlayer);
   }
-  async function createOnlineMatch() {
+  async function createOnlineMatch(hostSide) {
     const attempt = beginAttempt("Creating match", "Reserving a match code and opening a lobby\u2026");
     const events = {
       onGuestJoined: () => {
         if (!pendingHost) return;
-        startHostSession(pendingHost);
+        startHostSession(pendingHost, hostSide);
       },
       onGuestMessage: (message) => {
         if (isHost()) handleClientMessage(message);
@@ -8857,14 +8951,14 @@
       }
     };
     try {
-      const host = await createHostLink(events, attempt.controller.signal);
+      const host = await createHostLink(events, hostSide, attempt.controller.signal);
       if (pendingAttempt !== attempt) {
         host.close();
         return;
       }
       pendingAttempt = null;
       pendingHost = host;
-      showHostLobby(host);
+      showHostLobby(host, hostSide);
     } catch (error) {
       if (pendingAttempt !== attempt) return;
       pendingAttempt = null;
@@ -8877,7 +8971,7 @@
       });
     }
   }
-  async function joinOnlineMatch(rawCode) {
+  function joinOnlineMatch(rawCode) {
     const code = matchCodeFromInput(rawCode);
     if (!code) {
       showHome({
@@ -8886,7 +8980,27 @@
       });
       return;
     }
-    const attempt = beginAttempt("Joining match", `Connecting to match ${code}\u2026`);
+    showJoinSideChoice(code);
+  }
+  function showJoinSideChoice(code, options = {}) {
+    openSideChoice({
+      kicker: `Match ${code}`,
+      title: "Choose your side",
+      text: "Pick the side you want to play. If the host already took it, you'll be asked to pick the other one.",
+      actionVerb: "Join as",
+      unavailable: options.unavailable,
+      notice: options.notice,
+      onChoose: (side) => {
+        void connectToOnlineMatch(code, side);
+      },
+      onBack: () => showHome({ prefillCode: code })
+    });
+  }
+  async function connectToOnlineMatch(code, side) {
+    const attempt = beginAttempt(
+      "Joining match",
+      `Connecting to match ${code} as ${playerLabel(side)}\u2026`
+    );
     const events = {
       onMessage: (message) => {
         if (isGuest()) handleHostMessage(message);
@@ -8896,13 +9010,13 @@
       }
     };
     try {
-      const joined = await joinMatch(code, events, attempt.controller.signal);
+      const joined = await joinMatch(code, side, events, attempt.controller.signal);
       if (pendingAttempt !== attempt) {
         joined.link.close();
         return;
       }
       pendingAttempt = null;
-      startGuestSession(joined.link, joined.welcome);
+      startGuestSession(joined.link, joined.welcome, side);
     } catch (error) {
       if (pendingAttempt !== attempt) return;
       pendingAttempt = null;
@@ -8910,9 +9024,14 @@
         showHome();
         return;
       }
+      const message = error instanceof Error ? error.message : "Couldn't join that match. Try again.";
+      if (message === SIDE_TAKEN_ERROR) {
+        showJoinSideChoice(code, { unavailable: side, notice: message });
+        return;
+      }
       showHome({
         prefillCode: code,
-        notice: error instanceof Error ? error.message : "Couldn't join that match. Try again."
+        notice: message
       });
     }
   }
@@ -9509,13 +9628,12 @@
       return;
     }
     if (context.kind === "solo") {
-      cancelComputerMove();
-      if (history.length === 0) return;
-      let previous2 = history.pop();
-      while (history.length > 0 && previous2 !== void 0 && !(previous2.currentPlayer === context.humanSide && previous2.movesLeft === CONFIG.rules.movesPerTurn && previous2.shiftsLeft === CONFIG.rules.shiftsPerTurn && previous2.actionsLeft === CONFIG.rules.actionsPerTurn && previous2.winner === null)) {
-        previous2 = history.pop();
-      }
+      const rollbackIndex = soloRollbackIndex();
+      if (rollbackIndex < 0) return;
+      const previous2 = history[rollbackIndex];
       if (!previous2) return;
+      cancelComputerMove();
+      history.length = rollbackIndex;
       closePopover();
       dismissSpend();
       closeModal();

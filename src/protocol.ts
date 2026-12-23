@@ -11,11 +11,13 @@ import type {
   Winner,
 } from "./types.ts";
 
-export const PROTOCOL_VERSION = 5;
-export const MATCH_PEER_PREFIX = "wargame-v5-";
+export const PROTOCOL_VERSION = 6;
+export const MATCH_PEER_PREFIX = "wargame-v6-";
 export const MATCH_CODE_LENGTH = 6;
 /** Ambiguous characters (0/O, 1/I/L) are left out so codes are easy to read aloud. */
 export const MATCH_CODE_ALPHABET = "ABCDEFGHJKMNPQRSTUVWXYZ23456789";
+/** Host rejection when a guest asks for the side the host already took. */
+export const SIDE_TAKEN_ERROR = "That side is already taken by the host. Choose the other side.";
 
 export function generateMatchCode(random: () => number = Math.random): string {
   let code = "";
@@ -65,7 +67,7 @@ export function buildInviteUrl(href: string, code: string): string {
 export type HeartbeatMessage = { t: "ping" } | { t: "sleep" } | { t: "wake" };
 
 export type ClientMessage =
-  | { t: "join"; v: number; code: string }
+  | { t: "join"; v: number; code: string; side: PlayerId }
   | { t: "action"; action: GameMove }
   | { t: "undo" }
   | { t: "reset" }
@@ -376,8 +378,19 @@ export function parseClientMessage(value: unknown): ClientMessage | null {
   if (!isRecord(value) || typeof value.t !== "string") return null;
   switch (value.t) {
     case "join": {
-      if (typeof value.v !== "number" || typeof value.code !== "string") return null;
-      return { t: "join", v: value.v, code: normalizeMatchCode(value.code) };
+      if (
+        typeof value.v !== "number" ||
+        typeof value.code !== "string" ||
+        !isPlayerId(value.side)
+      ) {
+        return null;
+      }
+      return {
+        t: "join",
+        v: value.v,
+        code: normalizeMatchCode(value.code),
+        side: value.side,
+      };
     }
     case "action": {
       const action = parseMove(value.action);

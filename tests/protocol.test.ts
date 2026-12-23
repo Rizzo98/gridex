@@ -61,7 +61,7 @@ test("invalid codes are rejected", () => {
 });
 
 test("match peer IDs and invite URLs are built consistently", () => {
-  assert.equal(matchPeerId("k7m-2qx"), "wargame-v5-K7M2QX");
+  assert.equal(matchPeerId("k7m-2qx"), "wargame-v6-K7M2QX");
   const invite = buildInviteUrl("https://example.github.io/WarGame/?foo=bar#rules", "k7m2qx");
   const url = new URL(invite);
   assert.equal(url.origin, "https://example.github.io");
@@ -140,10 +140,11 @@ test("parseMove rejects malformed moves", () => {
 // ── client messages ─────────────────────────────────────────────────────────
 
 test("parseClientMessage validates joins and wraps actions", () => {
-  assert.deepEqual(parseClientMessage({ t: "join", v: 1, code: "k7m-2qx" }), {
+  assert.deepEqual(parseClientMessage({ t: "join", v: 1, code: "k7m-2qx", side: "top" }), {
     t: "join",
     v: 1,
     code: "K7M2QX",
+    side: "top",
   });
   assert.deepEqual(
     parseClientMessage({
@@ -170,6 +171,11 @@ test("parseClientMessage rejects malformed messages", () => {
   assert.equal(parseClientMessage({}), null);
   assert.equal(parseClientMessage({ t: "join", code: "K7M2QX" }), null);
   assert.equal(parseClientMessage({ t: "join", v: "1", code: "K7M2QX" }), null);
+  assert.equal(parseClientMessage({ t: "join", v: 1, code: "K7M2QX" }), null);
+  assert.equal(
+    parseClientMessage({ t: "join", v: 1, code: "K7M2QX", side: "left" }),
+    null,
+  );
   assert.equal(parseClientMessage({ t: "action", action: { kind: "nope" } }), null);
   assert.equal(parseClientMessage({ t: "action" }), null);
   assert.equal(parseClientMessage({ t: "teleport" }), null);

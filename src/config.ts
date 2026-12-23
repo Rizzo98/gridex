@@ -184,13 +184,13 @@ export const AI_CONFIG: {
   moveDelayMs: 550,
   temperature: 0,
   weights: {
-	  "charge": 294.0102795434468,
-	  "pawn": 190.13405965889785,
-	  "advancement": 12.736820435772184,
-	  "centerColumn": 5.481290308278921,
-	  "score": 227.46730013927797,
-	  "zoneControl": 260.9486308082708,
-	  "zoneCharge": 37.060595349486825,
-	  "ap": 86.56076359102609
+	  "charge": 216.17232028699246,
+	  "pawn": 137.22253068890183,
+	  "advancement": 10.448246675025162,
+	  "centerColumn": 6.26751175862886,
+	  "score": 40.01166168015663,
+	  "zoneControl": 188.1735342658865,
+	  "zoneCharge": 37.06126470503709,
+	  "ap": 93.50117185019212
 	}
 };

@@ -47,7 +47,7 @@ Multipliers are bounded to `0.01×`–`4×`. Multipliers are used instead of raw
 
 Held fixed for every match (and deliberately **not** part of the genome):
 
-- **Search depth** — `--depth`, default 4 and enforced at a minimum of 4 plies. A full round is two turns; with move, shift, action and endTurn as separate plies a turn can take up to 4 plies, so deeper searches see more of the round and its end-of-round zone scoring. Training search is not time-limited, so match outcomes depend only on genomes, seed and depth rather than machine speed.
+- **Search depth** — `--depth`, default 4 and enforced at a minimum of 4 plies. A full round is two turns; with move, shift, action and endTurn as separate plies a turn can take up to 4 plies, so deeper searches see more of the round, its start-of-turn scoring and its end-of-round zone adjustments. Training search is not time-limited, so match outcomes depend only on genomes, seed and depth rather than machine speed.
 - **Softmax temperature** — `--temperature`, default 1 evaluation point. Higher values flatten the root distribution and add more randomness; 0 is fully greedy. The tool does not change the game's `AI_CONFIG.temperature`.
 - **Match rules** — the normal game rules and starting position.
 
@@ -59,7 +59,7 @@ Each generation is one complete round-robin tournament:
 
 - Every unordered pair of genomes plays `N` games (`--replicas`, default 2).
 - Colors alternate within each pairing. With even `N` each genome is Bottom (the first player) equally often; with odd `N` the extra Bottom seat alternates between pairings.
-- A match ends when a player has no pawns left (immediate elimination), reaches the configured 20-point win score at end-of-round scoring, or the rules engine declares a draw.
+- A match ends when a player has no pawns left (immediate elimination), reaches the configured 30-point win score from start-of-turn scoring, or the rules engine declares a draw.
 - Every match has a cap of **50 moves** by default (`--max-moves`). A move is one engine move (pawn move, AP shift, action or endTurn). Use `--max-moves 100` if you want a longer game.
 - If the cap is reached without a winner, the default `--adjudicate material` declares the side with the higher board score the winner; if scores tie, more living pawns wins, then more total charges, otherwise a draw. Set `--adjudicate draw` to count all capped games as draws instead.
 

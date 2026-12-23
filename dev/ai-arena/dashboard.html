@@ -1,0 +1,488 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="color-scheme" content="dark" />
+    <meta name="theme-color" content="#0a101c" />
+    <meta
+      name="description"
+      content="Tune and run WarGame AI-vs-AI matches and inspect win rates, timing and score distributions."
+    />
+    <title>WarGame AI arena</title>
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="stylesheet" href="/assets/fonts/space-grotesk.css" />
+    <link rel="stylesheet" href="/dashboard.css" />
+    <script src="/dashboard.js" defer></script>
+  </head>
+  <body>
+    <div class="shell">
+      <header class="topbar">
+        <div class="brand">
+          <span class="kicker">WarGame / dev tool</span>
+          <h1>AI arena</h1>
+          <p class="brand-sub">
+            Run AI-vs-AI matches with the shipped rules, tune every simulation parameter, and inspect
+            win rates, side bias, timing and score distributions live.
+          </p>
+        </div>
+        <div class="run-status">
+          <div class="connection" id="connection" data-state="connecting">
+            <span class="connection-dot" aria-hidden="true"></span>
+            <span id="connectionLabel">Connecting…</span>
+          </div>
+          <div class="status-row">
+            <span class="status-pill" id="statusPill" data-status="idle">Idle</span>
+            <span class="run-id" id="runId" hidden>—</span>
+          </div>
+          <div class="run-meta" id="runMeta">No run yet</div>
+          <div class="header-actions">
+            <button type="submit" form="runForm" class="btn btn-primary" id="headerStartBtn">
+              Run matches
+            </button>
+            <button type="button" class="btn btn-danger-ghost" id="headerStopBtn" hidden>Stop</button>
+          </div>
+        </div>
+      </header>
+
+      <div class="banner banner-error" id="errorBanner" role="alert" hidden>
+        <div class="banner-copy">
+          <strong>Could not run the arena.</strong>
+          <span id="errorText"></span>
+        </div>
+        <button type="button" class="banner-dismiss" id="dismissError" aria-label="Dismiss error">
+          ×
+        </button>
+      </div>
+
+      <main class="arena-layout">
+        <aside class="setup-column" aria-label="Run setup">
+          <form id="runForm" class="panel setup-panel" novalidate>
+            <header class="panel-head">
+              <div>
+                <h2>Run setup</h2>
+                <p class="panel-sub">
+                  Every input starts at the value set in <code>src/config.ts</code>.
+                </p>
+              </div>
+              <span class="tag" id="workersTag">—</span>
+            </header>
+
+            <div class="form-section">
+              <h3>Match</h3>
+              <div class="field-grid">
+                <label class="field">
+                  <span>Matches</span>
+                  <input id="matchesInput" type="number" min="1" step="1" inputmode="numeric" />
+                </label>
+                <label class="field">
+                  <span>Move cap</span>
+                  <input id="maxMovesInput" type="number" min="1" step="1" inputmode="numeric" />
+                </label>
+                <label class="field">
+                  <span>Cap result</span>
+                  <select id="adjudicateInput">
+                    <option value="material">Score, then material</option>
+                    <option value="draw">Draw</option>
+                  </select>
+                </label>
+                <label class="field">
+                  <span>Workers</span>
+                  <input id="workersInput" type="number" min="1" step="1" inputmode="numeric" />
+                </label>
+              </div>
+              <label class="field">
+                <span>Seed <small>(blank = random)</small></span>
+                <input id="seedInput" type="text" maxlength="200" autocomplete="off" spellcheck="false" />
+              </label>
+              <label class="check">
+                <input id="swapSidesInput" type="checkbox" />
+                <span>Alternate sides every match</span>
+              </label>
+              <p class="field-note">
+                AI A starts Top and AI B starts Bottom; alternating swaps the seats every match. The
+                move cap counts individual engine moves, including <code>endTurn</code>.
+              </p>
+            </div>
+
+            <div class="form-section">
+              <h3>AI A</h3>
+              <div class="ai-card" data-participant="A">
+                <div class="ai-head">
+                  <span class="seat-badge" aria-hidden="true">A</span>
+                  <label class="field">
+                    <span>Preset</span>
+                    <select data-role="preset"></select>
+                  </label>
+                  <label class="field">
+                    <span>Name in results</span>
+                    <input data-role="name" type="text" maxlength="120" autocomplete="off" />
+                  </label>
+                  <span class="tag tag-custom" data-role="custom-tag" hidden>customized</span>
+                </div>
+                <p class="ai-description" data-role="description"></p>
+                <div class="field-grid three">
+                  <label class="field">
+                    <span>Search depth</span>
+                    <input data-role="maxDepth" type="number" min="1" step="1" inputmode="numeric" />
+                  </label>
+                  <label class="field">
+                    <span>Time budget (ms)</span>
+                    <input data-role="timeBudget" type="number" min="0" step="1" inputmode="numeric" />
+                  </label>
+                  <label class="field">
+                    <span>Temperature</span>
+                    <input data-role="temperature" type="number" min="0" step="any" inputmode="decimal" />
+                  </label>
+                </div>
+                <div class="check-row">
+                  <label class="check">
+                    <input data-role="timeUnlimited" type="checkbox" />
+                    <span>No time limit</span>
+                  </label>
+                  <label class="check">
+                    <input data-role="temperatureUniform" type="checkbox" />
+                    <span>Uniform random (∞)</span>
+                  </label>
+                </div>
+                <details class="weights-details">
+                  <summary>Evaluation weights</summary>
+                  <div class="weight-grid" data-role="weights"></div>
+                </details>
+                <button type="button" class="btn btn-small btn-ghost" data-role="reset-ai">
+                  Reset this AI to its preset
+                </button>
+              </div>
+            </div>
+
+            <div class="form-section">
+              <h3>AI B</h3>
+              <div class="ai-card" data-participant="B">
+                <div class="ai-head">
+                  <span class="seat-badge" aria-hidden="true">B</span>
+                  <label class="field">
+                    <span>Preset</span>
+                    <select data-role="preset"></select>
+                  </label>
+                  <label class="field">
+                    <span>Name in results</span>
+                    <input data-role="name" type="text" maxlength="120" autocomplete="off" />
+                  </label>
+                  <span class="tag tag-custom" data-role="custom-tag" hidden>customized</span>
+                </div>
+                <p class="ai-description" data-role="description"></p>
+                <div class="field-grid three">
+                  <label class="field">
+                    <span>Search depth</span>
+                    <input data-role="maxDepth" type="number" min="1" step="1" inputmode="numeric" />
+                  </label>
+                  <label class="field">
+                    <span>Time budget (ms)</span>
+                    <input data-role="timeBudget" type="number" min="0" step="1" inputmode="numeric" />
+                  </label>
+                  <label class="field">
+                    <span>Temperature</span>
+                    <input data-role="temperature" type="number" min="0" step="any" inputmode="decimal" />
+                  </label>
+                </div>
+                <div class="check-row">
+                  <label class="check">
+                    <input data-role="timeUnlimited" type="checkbox" />
+                    <span>No time limit</span>
+                  </label>
+                  <label class="check">
+                    <input data-role="temperatureUniform" type="checkbox" />
+                    <span>Uniform random (∞)</span>
+                  </label>
+                </div>
+                <details class="weights-details">
+                  <summary>Evaluation weights</summary>
+                  <div class="weight-grid" data-role="weights"></div>
+                </details>
+                <button type="button" class="btn btn-small btn-ghost" data-role="reset-ai">
+                  Reset this AI to its preset
+                </button>
+              </div>
+            </div>
+
+            <details class="config-details" id="gameDetails" open>
+              <summary>
+                <span>Game configuration</span>
+                <small>rules · zones · starting pawns</small>
+              </summary>
+              <div class="form-subsection">
+                <h4>Board &amp; scoring</h4>
+                <div class="field-grid" id="boardFields"></div>
+                <div class="zone-values">
+                  <div class="field-label">Zone base values</div>
+                  <p class="field-hint" id="zoneGridHint"></p>
+                  <div class="zone-grid-wrap">
+                    <div class="zone-grid" id="zoneValues"></div>
+                  </div>
+                </div>
+              </div>
+              <div class="form-subsection">
+                <h4>Turn &amp; actions</h4>
+                <div class="field-grid" id="rulesFields"></div>
+              </div>
+              <div class="form-subsection">
+                <h4>Starting pawns</h4>
+                <p class="field-hint">Each pawn needs a cell and a starting charge count.</p>
+                <div class="pawn-columns">
+                  <div class="pawn-column">
+                    <div class="pawn-head">
+                      <span>Top</span>
+                      <button type="button" class="btn btn-tiny btn-ghost" data-add-pawn="top">
+                        + Add pawn
+                      </button>
+                    </div>
+                    <div class="pawn-header" aria-hidden="true">
+                      <span>Row</span><span>Col</span><span>Charges</span><span></span>
+                    </div>
+                    <div id="topPawns"></div>
+                  </div>
+                  <div class="pawn-column">
+                    <div class="pawn-head">
+                      <span>Bottom</span>
+                      <button type="button" class="btn btn-tiny btn-ghost" data-add-pawn="bottom">
+                        + Add pawn
+                      </button>
+                    </div>
+                    <div class="pawn-header" aria-hidden="true">
+                      <span>Row</span><span>Col</span><span>Charges</span><span></span>
+                    </div>
+                    <div id="bottomPawns"></div>
+                  </div>
+                </div>
+              </div>
+            </details>
+
+            <p class="form-note" id="runHint">
+              Starting a new run replaces the results shown on the right.
+            </p>
+            <div class="form-actions">
+              <button type="submit" class="btn btn-primary" id="startBtn">Run matches</button>
+              <button type="button" class="btn btn-danger-ghost" id="stopBtn" hidden>Stop</button>
+              <button type="button" class="btn btn-ghost" id="resetSettingsBtn">Reset to config</button>
+            </div>
+          </form>
+        </aside>
+
+        <section class="results-column" aria-label="Results">
+          <div class="empty-state panel" id="emptyState">
+            <span class="empty-kicker">Waiting for a run</span>
+            <h2>No matches yet.</h2>
+            <p>
+              Pick the AIs and their parameters on the left, then press <strong>Run matches</strong>.
+              The charts and tables here fill in live as each match finishes.
+            </p>
+          </div>
+
+          <div id="resultsContent" hidden>
+            <section class="stats-grid" aria-label="Run summary">
+              <article class="stat-card">
+                <span class="stat-label">Matches</span>
+                <strong class="stat-value" id="cardProgress">—</strong>
+                <div class="stat-sub" id="cardProgressSub">—</div>
+                <div class="progress"><span id="cardProgressBar"></span></div>
+              </article>
+              <article class="stat-card">
+                <span class="stat-label">AI A win rate</span>
+                <strong class="stat-value" id="cardAiA">—</strong>
+                <div class="stat-sub" id="cardAiASub">—</div>
+              </article>
+              <article class="stat-card">
+                <span class="stat-label">AI B win rate</span>
+                <strong class="stat-value" id="cardAiB">—</strong>
+                <div class="stat-sub" id="cardAiBSub">—</div>
+              </article>
+              <article class="stat-card">
+                <span class="stat-label">Top / Bottom</span>
+                <strong class="stat-value" id="cardSide">—</strong>
+                <div class="stat-sub" id="cardSideSub">—</div>
+              </article>
+              <article class="stat-card">
+                <span class="stat-label">Avg point gap</span>
+                <strong class="stat-value" id="cardGap">—</strong>
+                <div class="stat-sub" id="cardGapSub">—</div>
+              </article>
+              <article class="stat-card">
+                <span class="stat-label">Avg match length</span>
+                <strong class="stat-value" id="cardLength">—</strong>
+                <div class="stat-sub" id="cardLengthSub">—</div>
+              </article>
+              <article class="stat-card">
+                <span class="stat-label">Avg turn length</span>
+                <strong class="stat-value" id="cardTurn">—</strong>
+                <div class="stat-sub" id="cardTurnSub">—</div>
+              </article>
+              <article class="stat-card">
+                <span class="stat-label">Avg match time</span>
+                <strong class="stat-value" id="cardTime">—</strong>
+                <div class="stat-sub" id="cardTimeSub">—</div>
+              </article>
+            </section>
+
+            <div class="grid two-col">
+              <section class="panel">
+                <header class="panel-head">
+                  <div>
+                    <h2>Win share by AI</h2>
+                    <p class="panel-sub">Percentage of all completed matches won by each seat.</p>
+                  </div>
+                </header>
+                <div class="bars" id="aiWinChart"></div>
+              </section>
+              <section class="panel">
+                <header class="panel-head">
+                  <div>
+                    <h2>Top vs Bottom</h2>
+                    <p class="panel-sub">Does the first or second seat win more often?</p>
+                  </div>
+                </header>
+                <div class="bars" id="sideChart"></div>
+              </section>
+            </div>
+
+            <div class="grid two-col">
+              <section class="panel">
+                <header class="panel-head">
+                  <div>
+                    <h2>Point gap distribution</h2>
+                    <p class="panel-sub">Absolute difference between final Top and Bottom scores.</p>
+                  </div>
+                </header>
+                <div class="bars" id="gapChart"></div>
+                <p class="panel-note" id="gapNote">—</p>
+              </section>
+              <section class="panel">
+                <header class="panel-head">
+                  <div>
+                    <h2>Match outcomes</h2>
+                    <p class="panel-sub">How each match ended.</p>
+                  </div>
+                </header>
+                <div class="bars" id="terminationChart"></div>
+              </section>
+            </div>
+
+            <div class="grid two-col">
+              <section class="panel">
+                <header class="panel-head">
+                  <div>
+                    <h2>Turn length distribution</h2>
+                    <p class="panel-sub">Engine moves per player turn, including auto-ended turns.</p>
+                  </div>
+                </header>
+                <div class="bars" id="turnLengthChart"></div>
+                <p class="panel-note" id="turnLengthNote">—</p>
+              </section>
+              <section class="panel">
+                <header class="panel-head">
+                  <div>
+                    <h2>Turn duration distribution</h2>
+                    <p class="panel-sub">Wall-clock time per player turn, including AI thinking.</p>
+                  </div>
+                </header>
+                <div class="bars" id="turnTimeChart"></div>
+                <p class="panel-note" id="turnTimeNote">—</p>
+              </section>
+            </div>
+
+            <div class="grid two-col">
+              <section class="panel">
+                <header class="panel-head">
+                  <div>
+                    <h2>Match length distribution</h2>
+                    <p class="panel-sub">Engine moves played per match.</p>
+                  </div>
+                </header>
+                <div class="bars" id="matchLengthChart"></div>
+                <p class="panel-note" id="matchLengthNote">—</p>
+              </section>
+              <section class="panel">
+                <header class="panel-head">
+                  <div>
+                    <h2>AI records</h2>
+                    <p class="panel-sub">Overall result, score and thinking time for each seat.</p>
+                  </div>
+                </header>
+                <div class="table-wrap">
+                  <table class="data-table ai-records-table">
+                    <thead>
+                      <tr>
+                        <th>AI</th>
+                        <th class="num">Games</th>
+                        <th class="num">W</th>
+                        <th class="num">L</th>
+                        <th class="num">D</th>
+                        <th class="num">Win %</th>
+                        <th class="num">Avg score</th>
+                        <th class="num">Avg think / turn</th>
+                      </tr>
+                    </thead>
+                    <tbody id="aiRecordsBody"></tbody>
+                  </table>
+                </div>
+              </section>
+            </div>
+
+            <section class="panel">
+              <header class="panel-head">
+                <div>
+                  <h2>Recent matches</h2>
+                  <p class="panel-sub">Newest first · move counts include automatic turn endings.</p>
+                </div>
+                <span class="tag" id="recentCount">0</span>
+              </header>
+              <div class="table-wrap">
+                <table class="data-table matches-table">
+                  <thead>
+                    <tr>
+                      <th class="num">#</th>
+                      <th>Top</th>
+                      <th>Bottom</th>
+                      <th>Winner</th>
+                      <th>Score</th>
+                      <th class="num">Moves</th>
+                      <th class="num">Turns</th>
+                      <th>End</th>
+                      <th class="num">Time</th>
+                    </tr>
+                  </thead>
+                  <tbody id="matchesBody"></tbody>
+                </table>
+              </div>
+            </section>
+
+            <section class="panel config-panel">
+              <header class="panel-head">
+                <div>
+                  <h2>Run configuration</h2>
+                  <p class="panel-sub" id="runConfigSub">—</p>
+                </div>
+              </header>
+              <div id="runConfig" class="run-config"></div>
+              <details class="json-details">
+                <summary>Full settings JSON</summary>
+                <pre id="runConfigJson"></pre>
+              </details>
+              <div class="config-actions">
+                <a class="btn btn-ghost" id="downloadResults" href="/api/results" download="arena-results.json">
+                  Download results JSON
+                </a>
+                <button type="button" class="btn btn-ghost" id="clearBtn">Clear results</button>
+              </div>
+            </section>
+          </div>
+        </section>
+      </main>
+
+      <footer class="footer">
+        <span>WarGame AI arena · local dev tool</span>
+        <span id="footerMeta">—</span>
+      </footer>
+    </div>
+    <noscript>This dashboard needs JavaScript enabled to run matches and draw charts.</noscript>
+  </body>
+</html>

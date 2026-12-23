@@ -61,7 +61,7 @@ test("invalid codes are rejected", () => {
 });
 
 test("match peer IDs and invite URLs are built consistently", () => {
-  assert.equal(matchPeerId("k7m-2qx"), "wargame-v6-K7M2QX");
+  assert.equal(matchPeerId("k7m-2qx"), "wargame-v7-K7M2QX");
   const invite = buildInviteUrl("https://example.github.io/WarGame/?foo=bar#rules", "k7m2qx");
   const url = new URL(invite);
   assert.equal(url.origin, "https://example.github.io");
@@ -209,6 +209,13 @@ test("isGameState accepts the engine's initial state and rejects broken snapshot
   assert.equal(isGameState({ ...base, zoneValueOffsets: [-1, 2] }), true);
   assert.equal(isGameState({ ...base, zoneValueOffsets: [1.5] }), false);
   assert.equal(isGameState({ ...base, zoneValueOffsets: "no" }), false);
+  assert.equal(isGameState({ ...base, zoneScoredThisRound: new Array(9).fill(false) }), true);
+  assert.equal(
+    isGameState({ ...base, zoneScoredThisRound: [false, true, false] }),
+    true,
+  );
+  assert.equal(isGameState({ ...base, zoneScoredThisRound: [0, 1] }), false);
+  assert.equal(isGameState({ ...base, zoneScoredThisRound: "no" }), false);
 
   const validStack = structuredClone(base.apStacks[0]!);
   assert.equal(isGameState({ ...base, apStacks: [validStack] }), true);
@@ -309,8 +316,9 @@ test("parseHostMessage validates state effects", () => {
   );
 
   const scoringEvent = {
-    type: "roundScored",
-    round: 1,
+    type: "turnScored",
+    player: "bottom",
+    round: 2,
     awards: [
       {
         zoneIndex: 4,
@@ -333,6 +341,37 @@ test("parseHostMessage validates state effects", () => {
       effect: { kind: "action", events: [scoringEvent], combat: null },
     })?.t,
     "state",
+  );
+  assert.equal(
+    parseHostMessage({
+      t: "state",
+      state,
+      canUndo: false,
+      effect: { kind: "action", events: [{ type: "roundEnded", round: 1 }], combat: null },
+    })?.t,
+    "state",
+  );
+  assert.equal(
+    parseHostMessage({
+      t: "state",
+      state,
+      canUndo: false,
+      effect: {
+        kind: "action",
+        events: [{ ...scoringEvent, player: "nobody" }],
+        combat: null,
+      },
+    }),
+    null,
+  );
+  assert.equal(
+    parseHostMessage({
+      t: "state",
+      state,
+      canUndo: false,
+      effect: { kind: "action", events: [{ type: "roundEnded", round: 0 }], combat: null },
+    }),
+    null,
   );
   assert.equal(
     parseHostMessage({

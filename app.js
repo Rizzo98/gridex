@@ -737,10 +737,11 @@
       ],
       // Each pawn destroyed in combat adds +1 to its zone, up to this cap
       // above the zone's base value. The bonus lasts the whole game. Zone
-      // values also change at end of round: -1 when the zone scores points,
-      // +1 when the zone has no pawns, unchanged on an occupied tie.
+      // values also change at end of round: -1 when the zone paid out points
+      // during the round, +1 when it paid nothing and has no pawns, otherwise
+      // unchanged.
       killBonusCap: 5,
-      // First player to reach this score at end-of-round scoring wins.
+      // First player to reach this score from start-of-turn scoring wins.
       winScore: 30
     },
     theme: {
@@ -1134,7 +1135,8 @@
       scores: { top: 0, bottom: 0 },
       round: 1,
       zoneBonuses: new Array(getZoneCount(config)).fill(0),
-      zoneValueOffsets: new Array(getZoneCount(config)).fill(0)
+      zoneValueOffsets: new Array(getZoneCount(config)).fill(0),
+      zoneScoredThisRound: new Array(getZoneCount(config)).fill(false)
     };
     let pawnCounter = 0;
     for (const player of PLAYER_IDS) {
@@ -1169,7 +1171,8 @@
       scores: { top: state.scores.top, bottom: state.scores.bottom },
       round: state.round,
       zoneBonuses: state.zoneBonuses.slice(),
-      zoneValueOffsets: state.zoneValueOffsets.slice()
+      zoneValueOffsets: state.zoneValueOffsets.slice(),
+      zoneScoredThisRound: state.zoneScoredThisRound.slice()
     };
   }
   function fail(error) {
@@ -1445,22 +1448,19 @@
     }
     return { combat };
   }
-  function scoreBoardZones(state, config) {
+  function scorePlayerZones(state, config) {
+    const player = state.currentPlayer;
     const grid = getZoneGridSize(config);
     const awards = [];
     for (let zoneRow = 0; zoneRow < grid; zoneRow += 1) {
       for (let zoneCol = 0; zoneCol < grid; zoneCol += 1) {
         const zoneIndex = zoneRow * grid + zoneCol;
         const totals = getZoneChargeTotals(state, zoneIndex, config);
-        const pawnCount = getZonePawnCount(state, zoneIndex, config);
         const winner = totals.top === totals.bottom ? null : totals.top > totals.bottom ? "top" : "bottom";
         const points = getZoneValue(state, zoneIndex, config);
-        if (winner !== null && points > 0) {
-          state.scores[winner] += points;
-          state.zoneValueOffsets[zoneIndex] = (state.zoneValueOffsets[zoneIndex] ?? 0) - 1;
-        } else if (pawnCount === 0) {
-          state.zoneValueOffsets[zoneIndex] = (state.zoneValueOffsets[zoneIndex] ?? 0) + 1;
-        }
+        if (winner !== player || points <= 0) continue;
+        state.scores[player] += points;
+        state.zoneScoredThisRound[zoneIndex] = true;
         awards.push({
           zoneIndex,
           zoneRow,
@@ -1474,6 +1474,20 @@
     }
     return awards;
   }
+  function applyEndOfRoundZoneAdjustments(state, config) {
+    const grid = getZoneGridSize(config);
+    for (let zoneRow = 0; zoneRow < grid; zoneRow += 1) {
+      for (let zoneCol = 0; zoneCol < grid; zoneCol += 1) {
+        const zoneIndex = zoneRow * grid + zoneCol;
+        if (state.zoneScoredThisRound[zoneIndex] === true) {
+          state.zoneValueOffsets[zoneIndex] = (state.zoneValueOffsets[zoneIndex] ?? 0) - 1;
+        } else if (getZonePawnCount(state, zoneIndex, config) === 0) {
+          state.zoneValueOffsets[zoneIndex] = (state.zoneValueOffsets[zoneIndex] ?? 0) + 1;
+        }
+        state.zoneScoredThisRound[zoneIndex] = false;
+      }
+    }
+  }
   function computeScoreWinner(state, config) {
     const threshold = config.zones.winScore;
     const topReached = state.scores.top >= threshold;
@@ -1485,23 +1499,19 @@
     }
     return topReached ? "top" : "bottom";
   }
-  function startTurnAp(state, player, config) {
-    advanceAndSpawnAp(state, player, config);
-  }
-  function endTurn(state, config, events, reason) {
-    const finishedPlayer = state.currentPlayer;
-    events.push({ type: "turnEnded", player: finishedPlayer, reason });
-    if (finishedPlayer !== config.startingPlayer) {
+  function startTurn(state, config, events) {
+    const player = state.currentPlayer;
+    if (state.round >= 2) {
       const scoresBefore = { top: state.scores.top, bottom: state.scores.bottom };
-      const awards = scoreBoardZones(state, config);
+      const awards = scorePlayerZones(state, config);
       events.push({
-        type: "roundScored",
+        type: "turnScored",
+        player,
         round: state.round,
         awards,
         scoresBefore,
         scoresAfter: { top: state.scores.top, bottom: state.scores.bottom }
       });
-      state.round += 1;
       const scoreWinner = computeScoreWinner(state, config);
       if (scoreWinner !== null) {
         state.winner = scoreWinner;
@@ -1511,11 +1521,21 @@
         return;
       }
     }
+    advanceAndSpawnAp(state, player, config);
+    events.push({ type: "turnStarted", player });
+  }
+  function endTurn(state, config, events, reason) {
+    const finishedPlayer = state.currentPlayer;
+    events.push({ type: "turnEnded", player: finishedPlayer, reason });
+    if (finishedPlayer !== config.startingPlayer) {
+      applyEndOfRoundZoneAdjustments(state, config);
+      events.push({ type: "roundEnded", round: state.round });
+      state.round += 1;
+    }
     const nextPlayer = otherPlayer(finishedPlayer);
     state.currentPlayer = nextPlayer;
     resetTurnBudget(state, config);
-    startTurnAp(state, nextPlayer, config);
-    events.push({ type: "turnStarted", player: nextPlayer });
+    startTurn(state, config, events);
   }
   function getLegalMoves(state, config) {
     if (state.winner !== null) return [];
@@ -1676,7 +1696,7 @@
     return generateLegalMoves(state, config);
   }
   function stateKey(state) {
-    let key = `${state.currentPlayer}|${state.movesLeft},${state.shiftsLeft},${state.actionsLeft}|${state.round}|${state.scores.top},${state.scores.bottom}|${state.zoneBonuses.join(",")}|${state.zoneValueOffsets.join(",")}|`;
+    let key = `${state.currentPlayer}|${state.movesLeft},${state.shiftsLeft},${state.actionsLeft}|${state.round}|${state.scores.top},${state.scores.bottom}|${state.zoneBonuses.join(",")}|${state.zoneValueOffsets.join(",")}|${state.zoneScoredThisRound.map((scored) => scored ? 1 : 0).join(",")}|`;
     for (const pawn of state.pawns) {
       key += `${pawn.id}:${pawn.owner}:${pawn.row},${pawn.col},${pawn.charges};`;
     }
@@ -6126,8 +6146,8 @@
   var $dd0187d7f28e386f$export$2e2bcd8739ae039 = (0, $416260bce337df90$export$ecd1fc136c422448);
 
   // src/protocol.ts
-  var PROTOCOL_VERSION = 6;
-  var MATCH_PEER_PREFIX = "wargame-v6-";
+  var PROTOCOL_VERSION = 7;
+  var MATCH_PEER_PREFIX = "wargame-v7-";
   var MATCH_CODE_LENGTH = 6;
   var MATCH_CODE_ALPHABET = "ABCDEFGHJKMNPQRSTUVWXYZ23456789";
   var SIDE_TAKEN_ERROR = "That side is already taken by the host. Choose the other side.";
@@ -6273,6 +6293,9 @@
     )) {
       return false;
     }
+    if (!Array.isArray(value.zoneScoredThisRound) || !value.zoneScoredThisRound.every((scored) => typeof scored === "boolean")) {
+      return false;
+    }
     if (!Number.isSafeInteger(value.nextPawnNumber) || value.nextPawnNumber < 1) {
       return false;
     }
@@ -6285,7 +6308,8 @@
         return isPlayerId(value.player) && (value.reason === "allUsed" || value.reason === "ended");
       case "turnStarted":
         return isPlayerId(value.player);
-      case "roundScored": {
+      case "turnScored": {
+        if (!isPlayerId(value.player)) return false;
         if (!Number.isSafeInteger(value.round) || value.round < 1) return false;
         if (!isScoreRecord(value.scoresBefore) || !isScoreRecord(value.scoresAfter)) return false;
         if (!Array.isArray(value.awards)) return false;
@@ -6294,6 +6318,8 @@
           return Number.isSafeInteger(award.zoneIndex) && award.zoneIndex >= 0 && Number.isSafeInteger(award.zoneRow) && award.zoneRow >= 0 && Number.isSafeInteger(award.zoneCol) && award.zoneCol >= 0 && (award.winner === null || isPlayerId(award.winner)) && isFiniteNumber(award.points) && award.points >= 0 && isFiniteNumber(award.topCharges) && isFiniteNumber(award.bottomCharges);
         });
       }
+      case "roundEnded":
+        return Number.isSafeInteger(value.round) && value.round >= 1;
       case "gameOver":
         return isPlayerId(value.winner);
       case "draw":
@@ -7115,6 +7141,7 @@
   var scoringActive = false;
   var scoringTimer;
   var scoringToken = 0;
+  var scoringHint = "Scoring\u2026";
   var zoneBonusPops = /* @__PURE__ */ new Map();
   var zoneBonusPopTimer;
   var displayZoneValues = null;
@@ -7575,6 +7602,13 @@
     scoringActive = locked;
     app.classList.toggle("is-scoring", locked);
   }
+  function setScoringHint(text) {
+    scoringHint = text;
+    if (!scoringActive) return;
+    hintText.textContent = text;
+    hintText.classList.remove("is-instruction");
+    cancelBtn.hidden = true;
+  }
   function clearScoringTimer() {
     if (scoringTimer !== void 0) {
       window.clearTimeout(scoringTimer);
@@ -7621,8 +7655,7 @@
   function roundChangesZoneValues(before, after) {
     return roundZoneDeltas(before, after).some((delta) => delta !== 0);
   }
-  function buildZonePowerChanges(event, before, after) {
-    const awards = new Map(event.awards.map((award) => [award.zoneIndex, award]));
+  function buildZonePowerChanges(before, after) {
     const deltas = roundZoneDeltas(before, after);
     const changes = [];
     for (let zoneIndex = 0; zoneIndex < deltas.length; zoneIndex += 1) {
@@ -7635,11 +7668,16 @@
         // Include any kill bonus earned by the action that ended the round; the
         // round adjustment itself is applied on top of that value.
         fromValue: Math.max(0, toValue - delta),
-        toValue,
-        award: awards.get(zoneIndex) ?? null
+        toValue
       });
     }
     return changes;
+  }
+  function scoringAnimationNeeded(turnScoredEvent, before, after) {
+    const paidAward = turnScoredEvent?.awards.some(
+      (award) => award.winner !== null && award.points > 0
+    );
+    return paidAward === true || roundChangesZoneValues(before, after);
   }
   function updateZoneBonusPops(before, after) {
     clearZoneBonusPopTimer();
@@ -7670,18 +7708,26 @@
     displayZoneValues = null;
     syncScoreDisplayFromGame();
   }
-  function startScoringAnimation(event, before, after, onDone) {
+  function startScoringAnimation(turnScoredEvent, roundEndedEvent, before, after, onDone) {
     stopScoringSequence();
     const token = ++scoringToken;
-    const changes = buildZonePowerChanges(event, before, after);
+    const changes = buildZonePowerChanges(before, after);
+    const awards = (turnScoredEvent?.awards ?? []).filter(
+      (award) => award.winner !== null && award.points > 0
+    );
     const finalScores = { top: after.scores.top, bottom: after.scores.bottom };
-    const finalRound = after.winner === null ? after.round : event.round;
+    const finalRound = after.round;
     displayZoneValues = Array.from(
       { length: getZoneCount(CONFIG) },
       (_, zoneIndex) => Math.max(0, Math.round(getZoneValue(after, zoneIndex, CONFIG)))
     );
     for (const change of changes) displayZoneValues[change.zoneIndex] = change.fromValue;
+    displayScores = turnScoredEvent ? { top: turnScoredEvent.scoresBefore.top, bottom: turnScoredEvent.scoresBefore.bottom } : { top: after.scores.top, bottom: after.scores.bottom };
+    displayRound = changes.length > 0 && roundEndedEvent ? roundEndedEvent.round : turnScoredEvent?.round ?? after.round;
     setScoringLock(true);
+    setScoringHint(
+      changes.length > 0 ? "Ending the round\u2026" : turnScoredEvent ? `${playerLabel(turnScoredEvent.player)} scores\u2026` : "Scoring\u2026"
+    );
     const finish = () => {
       if (token !== scoringToken) return;
       scoringTimer = void 0;
@@ -7693,16 +7739,40 @@
       render();
       onDone();
     };
-    function scheduleZone(index) {
+    function scheduleChange(index) {
       if (token !== scoringToken) return;
       if (index >= changes.length) {
-        scoringTimer = window.setTimeout(finish, CONFIG.ui.scoringFinishDelayMs);
+        beginTurnChange();
         return;
       }
       const delay = index === 0 ? CONFIG.ui.scoringStartDelayMs : CONFIG.ui.scoringZoneDelayMs;
-      scoringTimer = window.setTimeout(() => beginZone(index), delay);
+      scoringTimer = window.setTimeout(() => beginChange(index), delay);
     }
-    function animatePowerChange(change, overlay, circle, index) {
+    function scheduleAward(index) {
+      if (token !== scoringToken) return;
+      if (index >= awards.length) {
+        scoringTimer = window.setTimeout(finish, CONFIG.ui.scoringFinishDelayMs);
+        return;
+      }
+      scoringTimer = window.setTimeout(() => beginAward(index), CONFIG.ui.scoringZoneDelayMs);
+    }
+    function beginTurnChange() {
+      if (token !== scoringToken) return;
+      const player = turnScoredEvent?.player ?? after.currentPlayer;
+      displayRound = turnScoredEvent?.round ?? after.round;
+      setScoringHint("Turn changing\u2026");
+      showTurnBanner(player);
+      renderScoreboard();
+      scoringTimer = window.setTimeout(() => {
+        if (token !== scoringToken) return;
+        if (awards.length === 0) {
+          scheduleAward(0);
+        } else {
+          beginAward(0);
+        }
+      }, Math.max(0, CONFIG.ui.turnBannerMs));
+    }
+    function animatePowerChange(change, overlay, circle, onDone2) {
       if (token !== scoringToken) return;
       const duration = Math.max(0, CONFIG.ui.scoringValueChangeMs);
       const swapDelay = Math.round(duration * 0.36);
@@ -7721,15 +7791,15 @@
           circle?.classList.remove("is-changing", "is-gain", "is-loss");
           if (circle) delete circle.dataset.powerChange;
           overlay?.classList.remove("is-scoring");
-          scheduleZone(index + 1);
+          onDone2();
         }, Math.max(0, duration - swapDelay));
       }, swapDelay);
     }
-    function beginZone(index) {
+    function beginChange(index) {
       if (token !== scoringToken) return;
       const change = changes[index];
       if (!change) {
-        scheduleZone(index + 1);
+        scheduleChange(index + 1);
         return;
       }
       const overlay = board.querySelector(
@@ -7739,14 +7809,29 @@
       circle?.classList.remove("is-pop");
       overlay?.classList.remove("has-new-circles");
       overlay?.classList.add("is-scoring");
-      const award = change.award;
+      animatePowerChange(change, overlay, circle, () => scheduleChange(index + 1));
+    }
+    function beginAward(index) {
+      if (token !== scoringToken) return;
+      const award = awards[index];
       if (!award || award.winner === null || award.points <= 0) {
-        animatePowerChange(change, overlay, circle, index);
+        scheduleAward(index + 1);
         return;
       }
+      if (turnScoredEvent) {
+        displayRound = turnScoredEvent.round;
+        setScoringHint(`${playerLabel(turnScoredEvent.player)} scores\u2026`);
+        renderScoreboard();
+      }
+      const overlay = board.querySelector(
+        `.zone-overlay[data-zone-index="${award.zoneIndex}"]`
+      );
+      const circle = overlay?.querySelector(".zone-circle") ?? null;
+      circle?.classList.remove("is-pop");
+      overlay?.classList.remove("has-new-circles");
+      overlay?.classList.add("is-scoring");
       const points = Math.max(0, Math.round(award.points));
       const zoneWinner = award.winner;
-      const zoneChange = change;
       let lit = 0;
       function lightNext() {
         if (token !== scoringToken) return;
@@ -7754,7 +7839,8 @@
           scoringTimer = window.setTimeout(() => {
             if (token !== scoringToken) return;
             circle?.classList.remove("is-lit");
-            animatePowerChange(zoneChange, overlay, circle, index);
+            overlay?.classList.remove("is-scoring");
+            scheduleAward(index + 1);
           }, CONFIG.ui.scoringZoneHoldMs);
           return;
         }
@@ -7771,7 +7857,7 @@
       }
       lightNext();
     }
-    scheduleZone(0);
+    scheduleChange(0);
   }
   function renderHud(view) {
     const current = game.currentPlayer;
@@ -7792,7 +7878,7 @@
     endTurnBtn.disabled = !canActNow();
     renderScoreboard();
     if (scoringActive) {
-      hintText.textContent = "Scoring the round\u2026";
+      hintText.textContent = scoringHint;
       hintText.classList.remove("is-instruction");
       cancelBtn.hidden = true;
     } else if (game.winner !== null) {
@@ -9165,22 +9251,22 @@
       hideTurnBanner();
       mode = null;
       game = message.state;
-      const scoringEvent = effect.events.find(
-        (event) => event.type === "roundScored"
+      const turnScoredEvent = effect.events.find(
+        (event) => event.type === "turnScored"
       );
-      const animateScoring = scoringEvent !== void 0 && roundChangesZoneValues(before, message.state);
-      if (animateScoring && scoringEvent) {
-        displayScores = { top: scoringEvent.scoresBefore.top, bottom: scoringEvent.scoresBefore.bottom };
-        displayRound = scoringEvent.round;
-      } else {
+      const roundEndedEvent = effect.events.find(
+        (event) => event.type === "roundEnded"
+      );
+      const animateScoring = scoringAnimationNeeded(turnScoredEvent, before, message.state);
+      if (!animateScoring) {
         cancelScoringAnimation();
       }
       updateZoneBonusPops(before, game);
-      if (animateScoring && scoringEvent) {
-        startScoringAnimation(scoringEvent, before, message.state, () => {
+      if (animateScoring) {
+        startScoringAnimation(turnScoredEvent, roundEndedEvent, before, message.state, () => {
           handleResult(
             { state: game, events: effect.events, combat: effect.combat },
-            { skipCombatToast: true }
+            { skipCombatToast: true, skipTurnBanner: true }
           );
         });
       }
@@ -9188,7 +9274,7 @@
       if (effect.events.some((event) => event.type === "turnStarted")) {
         animateTurnStartAp(before, message.state);
       }
-      if (animateScoring && scoringEvent) {
+      if (animateScoring) {
         if (effect.combat) showCombatToast(effect.combat);
       } else {
         handleResult({ state: game, events: effect.events, combat: effect.combat });
@@ -9226,7 +9312,7 @@
     if (!options.skipCombatToast && result.combat) {
       showCombatToast(result.combat);
     }
-    if (turnStarted) showTurnBanner(turnStarted.player);
+    if (turnStarted && !options.skipTurnBanner) showTurnBanner(turnStarted.player);
   }
   function buildComputerMoveHighlight(action, before, after) {
     const fromCells = /* @__PURE__ */ new Set();
@@ -9524,17 +9610,14 @@
     if (history.length > CONFIG.ui.historyLimit) {
       history.splice(0, history.length - CONFIG.ui.historyLimit);
     }
-    const scoringEvent = result.events.find(
-      (event) => event.type === "roundScored"
+    const turnScoredEvent = result.events.find(
+      (event) => event.type === "turnScored"
     );
-    const animateScoring = scoringEvent !== void 0 && roundChangesZoneValues(before, result.state);
-    if (animateScoring && scoringEvent) {
-      displayScores = {
-        top: scoringEvent.scoresBefore.top,
-        bottom: scoringEvent.scoresBefore.bottom
-      };
-      displayRound = scoringEvent.round;
-    } else {
+    const roundEndedEvent = result.events.find(
+      (event) => event.type === "roundEnded"
+    );
+    const animateScoring = scoringAnimationNeeded(turnScoredEvent, before, result.state);
+    if (!animateScoring) {
       syncScoreDisplayFromGame();
     }
     updateZoneBonusPops(before, game);
@@ -9550,9 +9633,9 @@
       clearComputerMoveHighlight();
     }
     const nextComputerDelay = fromComputer ? CONFIG.ui.computerMoveHighlightMs : AI_CONFIG.moveDelayMs;
-    if (animateScoring && scoringEvent) {
-      startScoringAnimation(scoringEvent, before, result.state, () => {
-        handleResult(result, { skipCombatToast: true });
+    if (animateScoring) {
+      startScoringAnimation(turnScoredEvent, roundEndedEvent, before, result.state, () => {
+        handleResult(result, { skipCombatToast: true, skipTurnBanner: true });
         scheduleComputerMoveIfNeeded(nextComputerDelay);
       });
     }
@@ -9570,7 +9653,7 @@
       }
       animateComputerMoveSlides(shownComputerMove);
     }
-    if (animateScoring && scoringEvent) {
+    if (animateScoring) {
       if (result.combat) showCombatToast(result.combat);
     } else {
       handleResult(result);

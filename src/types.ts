@@ -57,17 +57,23 @@ export interface GameState {
   /** Pawns whose charge number should be highlighted after the latest action. */
   changedPawnIds: string[];
   nextPawnNumber: number;
-  /** Cumulative points earned from end-of-round zone scoring. */
+  /** Cumulative points earned from start-of-turn zone scoring. */
   scores: Record<PlayerId, number>;
   /** Current round number, starting at 1. A round is one turn per player. */
   round: number;
   /** Persistent kill bonus per board zone, in row-major zone order. */
   zoneBonuses: number[];
   /**
-   * Persistent value adjustments from end-of-round zone rules, in row-major
-   * zone order: a scored zone loses 1, an empty zone gains 1. Signed.
+   * Persistent value adjustments applied by the end-of-round zone rules, in
+   * row-major zone order: a scored zone loses 1, an empty zone gains 1. Signed.
    */
   zoneValueOffsets: number[];
+  /**
+   * Zones that paid out points at least once during the current round, in
+   * row-major zone order. These lose 1 value when the round ends, then the
+   * flags reset for the next round.
+   */
+  zoneScoredThisRound: boolean[];
 }
 
 export interface ZoneAward {
@@ -132,7 +138,7 @@ export interface ZonesConfig {
   values: number[][];
   /** Maximum kill bonus added above a zone's base value (persistent all game). */
   killBonusCap: number;
-  /** Points needed to win at end-of-round scoring. */
+  /** Points needed to win from start-of-turn scoring. */
   winScore: number;
 }
 
@@ -164,7 +170,7 @@ export interface UiConfig {
   combatToastMs: number;
   historyLimit: number;
   maxBoardPx: number;
-  /** End-of-round scoring animation timings. */
+  /** Start-of-turn scoring and end-of-round zone animation timings. */
   scoringStartDelayMs: number;
   /** Pause between one zone's power-change animation and the next zone's. */
   scoringZoneDelayMs: number;

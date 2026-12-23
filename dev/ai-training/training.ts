@@ -65,8 +65,8 @@ export interface TrainingConfig {
   /**
    * Fixed search depth in moves (plies). A full round is two turns and a turn
    * can take up to four plies (move, shift, action, endTurn), so deeper
-   * searches see more of end-of-round zone scoring. The CLI enforces a minimum
-   * of 4.
+   * searches see more of start-of-turn scoring and end-of-round zone changes.
+   * The CLI enforces a minimum of 4.
    */
   depth: number;
   temperature: number;

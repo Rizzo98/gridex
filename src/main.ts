@@ -62,7 +62,6 @@ import type {
   Pawn,
   PlayerId,
   Winner,
-  ZoneAward,
 } from "./types.ts";
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -222,18 +221,20 @@ let lastComputerMove: ComputerMoveHighlight | null = null;
 /** Pending timer that clears the computer-move highlight and re-renders. */
 let lastComputerMoveTimer: number | undefined;
 
-/** Scores shown in the HUD; may lag behind game.scores during round scoring. */
+/** Scores shown in the HUD; may lag behind game.scores during the scoring animation. */
 let displayScores: Record<PlayerId, number> = { top: 0, bottom: 0 };
-/** Round number shown in the HUD; held on the scored round during the animation. */
+/** Round number shown in the HUD; held on the old round until start-of-turn scoring shows the new one. */
 let displayRound = 1;
-/** True while the end-of-round scoring animation is running and input is blocked. */
+/** True while a start-of-turn scoring or end-of-round zone animation is running. */
 let scoringActive = false;
 let scoringTimer: number | undefined;
 let scoringToken = 0;
+/** Hint text shown while scoring input is locked. */
+let scoringHint = "Scoring…";
 /** Zones whose value grew from the latest kill bonus (zoneIndex -> previous circle count). */
 let zoneBonusPops = new Map<number, number>();
 let zoneBonusPopTimer: number | undefined;
-/** Zone badge values held during the end-of-round animation; null shows live state. */
+/** Zone badge values held during the scoring/round animation; null shows live state. */
 let displayZoneValues: number[] | null = null;
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -784,7 +785,8 @@ function idleHintText(): string {
   return "Tap a pawn or an AP stack.";
 }
 
-type RoundScoredEvent = Extract<GameEvent, { type: "roundScored" }>;
+type TurnScoredEvent = Extract<GameEvent, { type: "turnScored" }>;
+type RoundEndedEvent = Extract<GameEvent, { type: "roundEnded" }>;
 
 interface ZonePowerChange {
   zoneIndex: number;
@@ -794,8 +796,6 @@ interface ZonePowerChange {
   fromValue: number;
   /** Badge value shown after the adjustment. */
   toValue: number;
-  /** The matching scoring award, when this zone also paid out points. */
-  award: ZoneAward | null;
 }
 
 function syncScoreDisplayFromGame(): void {
@@ -830,6 +830,14 @@ function bumpScoreChip(player: PlayerId): void {
 function setScoringLock(locked: boolean): void {
   scoringActive = locked;
   app.classList.toggle("is-scoring", locked);
+}
+
+function setScoringHint(text: string): void {
+  scoringHint = text;
+  if (!scoringActive) return;
+  hintText.textContent = text;
+  hintText.classList.remove("is-instruction");
+  cancelBtn.hidden = true;
 }
 
 function clearScoringTimer(): void {
@@ -897,11 +905,9 @@ function roundChangesZoneValues(before: GameState, after: GameState): boolean {
 
 /** Zones whose value changes this round, in board order, with before/after badge values. */
 function buildZonePowerChanges(
-  event: RoundScoredEvent,
   before: GameState,
   after: GameState,
 ): ZonePowerChange[] {
-  const awards = new Map(event.awards.map((award) => [award.zoneIndex, award]));
   const deltas = roundZoneDeltas(before, after);
   const changes: ZonePowerChange[] = [];
   for (let zoneIndex = 0; zoneIndex < deltas.length; zoneIndex += 1) {
@@ -915,10 +921,21 @@ function buildZonePowerChanges(
       // round adjustment itself is applied on top of that value.
       fromValue: Math.max(0, toValue - delta),
       toValue,
-      award: awards.get(zoneIndex) ?? null,
     });
   }
   return changes;
+}
+
+/** True when an action warrants the scoring animation (points paid or zone values changed). */
+function scoringAnimationNeeded(
+  turnScoredEvent: TurnScoredEvent | undefined,
+  before: GameState,
+  after: GameState,
+): boolean {
+  const paidAward = turnScoredEvent?.awards.some(
+    (award) => award.winner !== null && award.points > 0,
+  );
+  return paidAward === true || roundChangesZoneValues(before, after);
 }
 
 /** Mark circles that a kill bonus just added in this action so they pop in. */
@@ -954,28 +971,46 @@ function cancelScoringAnimation(): void {
 }
 
 /**
- * Run the end-of-round animation: visit every zone whose power level changes
- * in board order. Scoring zones pulse once per point and tick the score up
- * one by one; then (as with empty zones that gain a point) the badge grows,
- * swaps to its new value and jiggles back down. Each zone finishes before the
- * next begins, then control returns through onDone.
+ * Animate a scoring transition. End-of-round zone value changes run first:
+ * each affected badge grows with its old value, swaps to the new one and jiggles
+ * back down. The turn banner then announces the new player for a full banner
+ * animation before that player's start-of-turn awards pulse once per point while
+ * their score ticks up. Control returns through onDone when the sequence ends.
  */
 function startScoringAnimation(
-  event: RoundScoredEvent,
+  turnScoredEvent: TurnScoredEvent | undefined,
+  roundEndedEvent: RoundEndedEvent | undefined,
   before: GameState,
   after: GameState,
   onDone: () => void,
 ): void {
   stopScoringSequence();
   const token = ++scoringToken;
-  const changes = buildZonePowerChanges(event, before, after);
+  const changes = buildZonePowerChanges(before, after);
+  const awards = (turnScoredEvent?.awards ?? []).filter(
+    (award) => award.winner !== null && award.points > 0,
+  );
   const finalScores = { top: after.scores.top, bottom: after.scores.bottom };
-  const finalRound = after.winner === null ? after.round : event.round;
+  const finalRound = after.round;
   displayZoneValues = Array.from({ length: getZoneCount(CONFIG) }, (_, zoneIndex) =>
     Math.max(0, Math.round(getZoneValue(after, zoneIndex, CONFIG))),
   );
   for (const change of changes) displayZoneValues[change.zoneIndex] = change.fromValue;
+  displayScores = turnScoredEvent
+    ? { top: turnScoredEvent.scoresBefore.top, bottom: turnScoredEvent.scoresBefore.bottom }
+    : { top: after.scores.top, bottom: after.scores.bottom };
+  displayRound =
+    changes.length > 0 && roundEndedEvent
+      ? roundEndedEvent.round
+      : (turnScoredEvent?.round ?? after.round);
   setScoringLock(true);
+  setScoringHint(
+    changes.length > 0
+      ? "Ending the round…"
+      : turnScoredEvent
+        ? `${playerLabel(turnScoredEvent.player)} scores…`
+        : "Scoring…",
+  );
 
   const finish = (): void => {
     if (token !== scoringToken) return;
@@ -989,21 +1024,47 @@ function startScoringAnimation(
     onDone();
   };
 
-  function scheduleZone(index: number): void {
+  function scheduleChange(index: number): void {
     if (token !== scoringToken) return;
     if (index >= changes.length) {
-      scoringTimer = window.setTimeout(finish, CONFIG.ui.scoringFinishDelayMs);
+      beginTurnChange();
       return;
     }
     const delay = index === 0 ? CONFIG.ui.scoringStartDelayMs : CONFIG.ui.scoringZoneDelayMs;
-    scoringTimer = window.setTimeout(() => beginZone(index), delay);
+    scoringTimer = window.setTimeout(() => beginChange(index), delay);
+  }
+
+  function scheduleAward(index: number): void {
+    if (token !== scoringToken) return;
+    if (index >= awards.length) {
+      scoringTimer = window.setTimeout(finish, CONFIG.ui.scoringFinishDelayMs);
+      return;
+    }
+    scoringTimer = window.setTimeout(() => beginAward(index), CONFIG.ui.scoringZoneDelayMs);
+  }
+
+  function beginTurnChange(): void {
+    if (token !== scoringToken) return;
+    const player = turnScoredEvent?.player ?? after.currentPlayer;
+    displayRound = turnScoredEvent?.round ?? after.round;
+    setScoringHint("Turn changing…");
+    showTurnBanner(player);
+    renderScoreboard();
+    scoringTimer = window.setTimeout(() => {
+      if (token !== scoringToken) return;
+      if (awards.length === 0) {
+        scheduleAward(0);
+      } else {
+        beginAward(0);
+      }
+    }, Math.max(0, CONFIG.ui.turnBannerMs));
   }
 
   function animatePowerChange(
     change: ZonePowerChange,
     overlay: HTMLElement | null,
     circle: HTMLElement | null,
-    index: number,
+    onDone: () => void,
   ): void {
     if (token !== scoringToken) return;
     const duration = Math.max(0, CONFIG.ui.scoringValueChangeMs);
@@ -1026,16 +1087,16 @@ function startScoringAnimation(
         circle?.classList.remove("is-changing", "is-gain", "is-loss");
         if (circle) delete circle.dataset.powerChange;
         overlay?.classList.remove("is-scoring");
-        scheduleZone(index + 1);
+        onDone();
       }, Math.max(0, duration - swapDelay));
     }, swapDelay);
   }
 
-  function beginZone(index: number): void {
+  function beginChange(index: number): void {
     if (token !== scoringToken) return;
     const change = changes[index];
     if (!change) {
-      scheduleZone(index + 1);
+      scheduleChange(index + 1);
       return;
     }
     const overlay = board.querySelector<HTMLElement>(
@@ -1046,26 +1107,42 @@ function startScoringAnimation(
     circle?.classList.remove("is-pop");
     overlay?.classList.remove("has-new-circles");
     overlay?.classList.add("is-scoring");
+    animatePowerChange(change, overlay, circle, () => scheduleChange(index + 1));
+  }
 
-    const award = change.award;
+  function beginAward(index: number): void {
+    if (token !== scoringToken) return;
+    const award = awards[index];
     if (!award || award.winner === null || award.points <= 0) {
-      animatePowerChange(change, overlay, circle, index);
+      scheduleAward(index + 1);
       return;
     }
+    if (turnScoredEvent) {
+      displayRound = turnScoredEvent.round;
+      setScoringHint(`${playerLabel(turnScoredEvent.player)} scores…`);
+      renderScoreboard();
+    }
+    const overlay = board.querySelector<HTMLElement>(
+      `.zone-overlay[data-zone-index="${award.zoneIndex}"]`,
+    );
+    const circle = overlay?.querySelector<HTMLElement>(".zone-circle") ?? null;
+    circle?.classList.remove("is-pop");
+    overlay?.classList.remove("has-new-circles");
+    overlay?.classList.add("is-scoring");
 
     const points = Math.max(0, Math.round(award.points));
     const zoneWinner = award.winner;
-    const zoneChange: ZonePowerChange = change;
     let lit = 0;
 
     function lightNext(): void {
       if (token !== scoringToken) return;
       if (lit >= points) {
-        // Let the final point pulse land before the badge's own value changes.
+        // Let the final point pulse land before moving on.
         scoringTimer = window.setTimeout(() => {
           if (token !== scoringToken) return;
           circle?.classList.remove("is-lit");
-          animatePowerChange(zoneChange, overlay, circle, index);
+          overlay?.classList.remove("is-scoring");
+          scheduleAward(index + 1);
         }, CONFIG.ui.scoringZoneHoldMs);
         return;
       }
@@ -1085,7 +1162,7 @@ function startScoringAnimation(
     lightNext();
   }
 
-  scheduleZone(0);
+  scheduleChange(0);
 }
 
 function renderHud(view: ModeView | null): void {
@@ -1114,7 +1191,7 @@ function renderHud(view: ModeView | null): void {
   renderScoreboard();
 
   if (scoringActive) {
-    hintText.textContent = "Scoring the round…";
+    hintText.textContent = scoringHint;
     hintText.classList.remove("is-instruction");
     cancelBtn.hidden = true;
   } else if (game.winner !== null) {
@@ -2774,24 +2851,22 @@ function applyRemoteState(message: StateMessage): void {
     hideTurnBanner();
     mode = null;
     game = message.state;
-    const scoringEvent = effect.events.find(
-      (event): event is RoundScoredEvent => event.type === "roundScored",
+    const turnScoredEvent = effect.events.find(
+      (event): event is TurnScoredEvent => event.type === "turnScored",
     );
-    const animateScoring =
-      scoringEvent !== undefined &&
-      roundChangesZoneValues(before, message.state);
-    if (animateScoring && scoringEvent) {
-      displayScores = { top: scoringEvent.scoresBefore.top, bottom: scoringEvent.scoresBefore.bottom };
-      displayRound = scoringEvent.round;
-    } else {
+    const roundEndedEvent = effect.events.find(
+      (event): event is RoundEndedEvent => event.type === "roundEnded",
+    );
+    const animateScoring = scoringAnimationNeeded(turnScoredEvent, before, message.state);
+    if (!animateScoring) {
       cancelScoringAnimation();
     }
     updateZoneBonusPops(before, game);
-    if (animateScoring && scoringEvent) {
-      startScoringAnimation(scoringEvent, before, message.state, () => {
+    if (animateScoring) {
+      startScoringAnimation(turnScoredEvent, roundEndedEvent, before, message.state, () => {
         handleResult(
           { state: game, events: effect.events, combat: effect.combat },
-          { skipCombatToast: true },
+          { skipCombatToast: true, skipTurnBanner: true },
         );
       });
     }
@@ -2799,7 +2874,7 @@ function applyRemoteState(message: StateMessage): void {
     if (effect.events.some((event) => event.type === "turnStarted")) {
       animateTurnStartAp(before, message.state);
     }
-    if (animateScoring && scoringEvent) {
+    if (animateScoring) {
       if (effect.combat) showCombatToast(effect.combat);
     } else {
       handleResult({ state: game, events: effect.events, combat: effect.combat });
@@ -2835,7 +2910,7 @@ function applyRemoteState(message: StateMessage): void {
 
 function handleResult(
   result: Pick<SuccessfulActionResult, "state" | "events" | "combat">,
-  options: { skipCombatToast?: boolean } = {},
+  options: { skipCombatToast?: boolean; skipTurnBanner?: boolean } = {},
 ): void {
   const turnStarted = result.events.find(
     (event): event is Extract<GameEvent, { type: "turnStarted" }> =>
@@ -2851,7 +2926,7 @@ function handleResult(
     showCombatToast(result.combat);
   }
 
-  if (turnStarted) showTurnBanner(turnStarted.player);
+  if (turnStarted && !options.skipTurnBanner) showTurnBanner(turnStarted.player);
 }
 
 function buildComputerMoveHighlight(
@@ -3212,19 +3287,14 @@ function performMove(
     history.splice(0, history.length - CONFIG.ui.historyLimit);
   }
 
-  const scoringEvent = result.events.find(
-    (event): event is RoundScoredEvent => event.type === "roundScored",
+  const turnScoredEvent = result.events.find(
+    (event): event is TurnScoredEvent => event.type === "turnScored",
   );
-  const animateScoring =
-    scoringEvent !== undefined &&
-    roundChangesZoneValues(before, result.state);
-  if (animateScoring && scoringEvent) {
-    displayScores = {
-      top: scoringEvent.scoresBefore.top,
-      bottom: scoringEvent.scoresBefore.bottom,
-    };
-    displayRound = scoringEvent.round;
-  } else {
+  const roundEndedEvent = result.events.find(
+    (event): event is RoundEndedEvent => event.type === "roundEnded",
+  );
+  const animateScoring = scoringAnimationNeeded(turnScoredEvent, before, result.state);
+  if (!animateScoring) {
     syncScoreDisplayFromGame();
   }
   updateZoneBonusPops(before, game);
@@ -3244,9 +3314,9 @@ function performMove(
   const nextComputerDelay = fromComputer
     ? CONFIG.ui.computerMoveHighlightMs
     : AI_CONFIG.moveDelayMs;
-  if (animateScoring && scoringEvent) {
-    startScoringAnimation(scoringEvent, before, result.state, () => {
-      handleResult(result, { skipCombatToast: true });
+  if (animateScoring) {
+    startScoringAnimation(turnScoredEvent, roundEndedEvent, before, result.state, () => {
+      handleResult(result, { skipCombatToast: true, skipTurnBanner: true });
       scheduleComputerMoveIfNeeded(nextComputerDelay);
     });
   }
@@ -3267,7 +3337,7 @@ function performMove(
     animateComputerMoveSlides(shownComputerMove);
   }
 
-  if (animateScoring && scoringEvent) {
+  if (animateScoring) {
     if (result.combat) showCombatToast(result.combat);
   } else {
     handleResult(result);

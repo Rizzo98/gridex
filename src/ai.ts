@@ -170,7 +170,7 @@ interface ChildNode {
 }
 
 function stateKey(state: GameState): string {
-  let key = `${state.currentPlayer}|${state.movesLeft},${state.shiftsLeft},${state.actionsLeft}|${state.round}|${state.scores.top},${state.scores.bottom}|${state.zoneBonuses.join(",")}|${state.zoneValueOffsets.join(",")}|`;
+  let key = `${state.currentPlayer}|${state.movesLeft},${state.shiftsLeft},${state.actionsLeft}|${state.round}|${state.scores.top},${state.scores.bottom}|${state.zoneBonuses.join(",")}|${state.zoneValueOffsets.join(",")}|${state.zoneScoredThisRound.map((scored) => (scored ? 1 : 0)).join(",")}|`;
   for (const pawn of state.pawns) {
     key += `${pawn.id}:${pawn.owner}:${pawn.row},${pawn.col},${pawn.charges};`;
   }

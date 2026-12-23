@@ -11,8 +11,8 @@ import type {
   Winner,
 } from "./types.ts";
 
-export const PROTOCOL_VERSION = 6;
-export const MATCH_PEER_PREFIX = "wargame-v6-";
+export const PROTOCOL_VERSION = 7;
+export const MATCH_PEER_PREFIX = "wargame-v7-";
 export const MATCH_CODE_LENGTH = 6;
 /** Ambiguous characters (0/O, 1/I/L) are left out so codes are easy to read aloud. */
 export const MATCH_CODE_ALPHABET = "ABCDEFGHJKMNPQRSTUVWXYZ23456789";
@@ -281,6 +281,12 @@ export function isGameState(value: unknown): value is GameState {
   ) {
     return false;
   }
+  if (
+    !Array.isArray(value.zoneScoredThisRound) ||
+    !value.zoneScoredThisRound.every((scored) => typeof scored === "boolean")
+  ) {
+    return false;
+  }
   if (!Number.isSafeInteger(value.nextPawnNumber) || (value.nextPawnNumber as number) < 1) {
     return false;
   }
@@ -297,7 +303,8 @@ function isGameEvent(value: unknown): value is GameEvent {
       );
     case "turnStarted":
       return isPlayerId(value.player);
-    case "roundScored": {
+    case "turnScored": {
+      if (!isPlayerId(value.player)) return false;
       if (!Number.isSafeInteger(value.round) || (value.round as number) < 1) return false;
       if (!isScoreRecord(value.scoresBefore) || !isScoreRecord(value.scoresAfter)) return false;
       if (!Array.isArray(value.awards)) return false;
@@ -318,6 +325,8 @@ function isGameEvent(value: unknown): value is GameEvent {
         );
       });
     }
+    case "roundEnded":
+      return Number.isSafeInteger(value.round) && (value.round as number) >= 1;
     case "gameOver":
       return isPlayerId(value.winner);
     case "draw":

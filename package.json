@@ -12,6 +12,7 @@
     "serve": "node server.mjs",
     "start": "npm run build && node server.mjs",
     "train:ai": "node dev/ai-training/server.ts --open",
+    "arena:ai": "node dev/ai-arena/server.ts --open",
     "test": "node --test tests/*.test.ts"
   },
   "devDependencies": {

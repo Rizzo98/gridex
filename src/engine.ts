@@ -36,13 +36,20 @@ export type GameEvent =
   | { type: "turnEnded"; player: PlayerId; reason: TurnEndReason }
   | { type: "turnStarted"; player: PlayerId }
   | {
-      type: "roundScored";
-      /** Round number that was just scored (starts at 1). */
+      type: "turnScored";
+      /** Player whose start-of-turn scoring just ran. */
+      player: PlayerId;
+      /** Round in which the turn-start scoring happened (starts at 2). */
       round: number;
-      /** One entry per board zone, in row-major order. */
+      /** Zones that paid points to this player, in row-major order. */
       awards: ZoneAward[];
       scoresBefore: Record<PlayerId, number>;
       scoresAfter: Record<PlayerId, number>;
+    }
+  | {
+      type: "roundEnded";
+      /** Round number that just ended (starts at 1). */
+      round: number;
     }
   | { type: "gameOver"; winner: PlayerId }
   | { type: "draw" };
@@ -657,6 +664,7 @@ export function createInitialState(config: GameConfig): GameState {
     round: 1,
     zoneBonuses: new Array<number>(getZoneCount(config)).fill(0),
     zoneValueOffsets: new Array<number>(getZoneCount(config)).fill(0),
+    zoneScoredThisRound: new Array<boolean>(getZoneCount(config)).fill(false),
   };
 
   let pawnCounter = 0;
@@ -697,6 +705,7 @@ export function cloneGameState(state: GameState): GameState {
     round: state.round,
     zoneBonuses: state.zoneBonuses.slice(),
     zoneValueOffsets: state.zoneValueOffsets.slice(),
+    zoneScoredThisRound: state.zoneScoredThisRound.slice(),
   };
 }
 
@@ -1032,28 +1041,25 @@ function executeMove(
 }
 
 /**
- * Award every zone to the player with strictly more charges in it, then update
- * each zone's persistent value for next round: a zone that paid out points
- * loses 1 value, a zone with no pawns at all gains 1 value, and an occupied
- * tie is left unchanged. Returns one award per zone in row-major order.
+ * Award the scoring player every zone they control (strictly more charges than
+ * the opponent). Zones that are worth 0 award nothing and are not marked for the
+ * end-of-round value decrement. Returns the zones that paid out, in row-major
+ * order.
  */
-function scoreBoardZones(state: GameState, config: GameConfig): ZoneAward[] {
+function scorePlayerZones(state: GameState, config: GameConfig): ZoneAward[] {
+  const player = state.currentPlayer;
   const grid = getZoneGridSize(config);
   const awards: ZoneAward[] = [];
   for (let zoneRow = 0; zoneRow < grid; zoneRow += 1) {
     for (let zoneCol = 0; zoneCol < grid; zoneCol += 1) {
       const zoneIndex = zoneRow * grid + zoneCol;
       const totals = getZoneChargeTotals(state, zoneIndex, config);
-      const pawnCount = getZonePawnCount(state, zoneIndex, config);
       const winner: PlayerId | null =
         totals.top === totals.bottom ? null : totals.top > totals.bottom ? "top" : "bottom";
       const points = getZoneValue(state, zoneIndex, config);
-      if (winner !== null && points > 0) {
-        state.scores[winner] += points;
-        state.zoneValueOffsets[zoneIndex] = (state.zoneValueOffsets[zoneIndex] ?? 0) - 1;
-      } else if (pawnCount === 0) {
-        state.zoneValueOffsets[zoneIndex] = (state.zoneValueOffsets[zoneIndex] ?? 0) + 1;
-      }
+      if (winner !== player || points <= 0) continue;
+      state.scores[player] += points;
+      state.zoneScoredThisRound[zoneIndex] = true;
       awards.push({
         zoneIndex,
         zoneRow,
@@ -1068,7 +1074,29 @@ function scoreBoardZones(state: GameState, config: GameConfig): ZoneAward[] {
   return awards;
 }
 
-/** Win check after end-of-round scoring: threshold leaders win, ties draw. */
+/**
+ * Apply the end-of-round zone value rules after every player has had a turn:
+ * a zone that paid out this round loses 1 value, a zone that paid nothing and
+ * has no pawns gains 1 value, and anything else keeps its value. The per-round
+ * scoring flags are then cleared for the next round. A zone that paid out and
+ * was later emptied only takes the decrement.
+ */
+function applyEndOfRoundZoneAdjustments(state: GameState, config: GameConfig): void {
+  const grid = getZoneGridSize(config);
+  for (let zoneRow = 0; zoneRow < grid; zoneRow += 1) {
+    for (let zoneCol = 0; zoneCol < grid; zoneCol += 1) {
+      const zoneIndex = zoneRow * grid + zoneCol;
+      if (state.zoneScoredThisRound[zoneIndex] === true) {
+        state.zoneValueOffsets[zoneIndex] = (state.zoneValueOffsets[zoneIndex] ?? 0) - 1;
+      } else if (getZonePawnCount(state, zoneIndex, config) === 0) {
+        state.zoneValueOffsets[zoneIndex] = (state.zoneValueOffsets[zoneIndex] ?? 0) + 1;
+      }
+      state.zoneScoredThisRound[zoneIndex] = false;
+    }
+  }
+}
+
+/** Win check after a player's start-of-turn scoring: threshold leaders win, ties draw. */
 function computeScoreWinner(state: GameState, config: GameConfig): Winner | null {
   const threshold = config.zones.winScore;
   const topReached = state.scores.top >= threshold;
@@ -1081,32 +1109,25 @@ function computeScoreWinner(state: GameState, config: GameConfig): Winner | null
   return topReached ? "top" : "bottom";
 }
 
-function startTurnAp(state: GameState, player: PlayerId, config: GameConfig): void {
-  advanceAndSpawnAp(state, player, config);
-}
+/**
+ * Begin the active player's turn. From round 2 onward the player first scores
+ * every zone they control; scoring can end the game immediately. If play
+ * continues, the usual turn-start AP advance and spawn run.
+ */
+function startTurn(state: GameState, config: GameConfig, events: GameEvent[]): void {
+  const player = state.currentPlayer;
 
-function endTurn(
-  state: GameState,
-  config: GameConfig,
-  events: GameEvent[],
-  reason: TurnEndReason,
-): void {
-  const finishedPlayer = state.currentPlayer;
-  events.push({ type: "turnEnded", player: finishedPlayer, reason });
-
-  // A round is one turn for each player; the starting player opens every
-  // round, so scoring happens when the other player finishes their turn.
-  if (finishedPlayer !== config.startingPlayer) {
+  if (state.round >= 2) {
     const scoresBefore = { top: state.scores.top, bottom: state.scores.bottom };
-    const awards = scoreBoardZones(state, config);
+    const awards = scorePlayerZones(state, config);
     events.push({
-      type: "roundScored",
+      type: "turnScored",
+      player,
       round: state.round,
       awards,
       scoresBefore,
       scoresAfter: { top: state.scores.top, bottom: state.scores.bottom },
     });
-    state.round += 1;
 
     const scoreWinner = computeScoreWinner(state, config);
     if (scoreWinner !== null) {
@@ -1120,11 +1141,32 @@ function endTurn(
     }
   }
 
+  advanceAndSpawnAp(state, player, config);
+  events.push({ type: "turnStarted", player });
+}
+
+function endTurn(
+  state: GameState,
+  config: GameConfig,
+  events: GameEvent[],
+  reason: TurnEndReason,
+): void {
+  const finishedPlayer = state.currentPlayer;
+  events.push({ type: "turnEnded", player: finishedPlayer, reason });
+
+  // A round is one turn for each player. The starting player opens every round,
+  // so the non-starting player finishing their turn ends the round and applies
+  // its zone value adjustments before the next round's first turn begins.
+  if (finishedPlayer !== config.startingPlayer) {
+    applyEndOfRoundZoneAdjustments(state, config);
+    events.push({ type: "roundEnded", round: state.round });
+    state.round += 1;
+  }
+
   const nextPlayer = otherPlayer(finishedPlayer);
   state.currentPlayer = nextPlayer;
   resetTurnBudget(state, config);
-  startTurnAp(state, nextPlayer, config);
-  events.push({ type: "turnStarted", player: nextPlayer });
+  startTurn(state, config, events);
 }
 
 /**

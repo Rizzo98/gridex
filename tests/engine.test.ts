@@ -31,12 +31,12 @@ import {
   getSplitTargets,
   getTrackPosition,
   getZoneChargeTotals,
-  getZoneController,
   getZoneCount,
   getZoneIndexAt,
   getZoneValue,
   previewAttack,
   type ApplyResult,
+  type GameEvent,
   type GameMove,
 } from "../src/engine.ts";
 
@@ -907,33 +907,178 @@ test("applyMove never mutates the input state and cloneGameState is independent"
   clone.pawns[0]!.charges = 99;
   clone.apStacks[0]!.count = 3;
   clone.zoneBonuses[0] = 4;
+  clone.zoneScoredThisRound[0] = true;
   assert.notDeepEqual(clone, state);
 });
 
 // ── Zones, rounds, scoring and wins stay intact ─────────────────────────────
 
-test("a full round scores dominant zones and updates zone values", () => {
+test("each player scores their zones at the start of their turn from round 2", () => {
   const { config, state } = scenario({
+    editConfig: (cfg) => {
+      cfg.zones.values = [
+        [1, 0, 0],
+        [0, 2, 0],
+        [0, 0, 0],
+      ];
+    },
     pawns: [
       pawn("b", "bottom", 2, 2, 3),
       pawn("t", "top", 0, 0, 1),
     ],
     current: "bottom",
   });
-  // Bottom ends; top ends (finishing the round).
+
+  // Round 1: no turn-start scoring yet.
   const afterBottom = act(state, { kind: "endTurn" }, config);
+  assert.equal(afterBottom.state.round, 1);
+  assert.equal(afterBottom.state.currentPlayer, "top");
+  assert.equal(afterBottom.state.scores.bottom, 0);
+  assert.equal(afterBottom.state.scores.top, 0);
+  assert.equal(afterBottom.events.some((event) => event.type === "turnScored"), false);
+
+  // Top ends round 1. The round value changes first, then Bottom opens round 2
+  // by scoring the center zone (value 2). The zone keeps its value until the
+  // end of the round.
   const afterTop = act(afterBottom.state, { kind: "endTurn" }, config);
-  const scored = afterBottom.state.currentPlayer === "top";
-  assert.equal(scored, true);
+  assert.equal(afterTop.state.round, 2);
   assert.equal(afterTop.state.currentPlayer, "bottom");
-  // Center zone (index 4, value 2) goes to bottom; top-left (index 0, value 0)
-  // is won by top but worth 0; empty zones grow.
   assert.equal(afterTop.state.scores.bottom, 2);
   assert.equal(afterTop.state.scores.top, 0);
-  assert.equal(getZoneController(afterTop.state, 4, config), "bottom");
-  assert.equal(getZoneValue(afterTop.state, 4, config), 1);
-  assert.equal(getZoneValue(afterTop.state, 0, config), 0);
+  assert.equal(getZoneValue(afterTop.state, 4, config), 2);
   assert.equal(getZoneValue(afterTop.state, 1, config), 1);
+  assert.deepEqual(
+    afterTop.events.map((event) => event.type),
+    ["turnEnded", "roundEnded", "turnScored", "turnStarted"],
+  );
+  const bottomScore = afterTop.events.find(
+    (event): event is Extract<GameEvent, { type: "turnScored" }> =>
+      event.type === "turnScored",
+  );
+  assert.ok(bottomScore);
+  assert.equal(bottomScore.player, "bottom");
+  assert.equal(bottomScore.round, 2);
+  assert.deepEqual(bottomScore.scoresBefore, { top: 0, bottom: 0 });
+  assert.deepEqual(bottomScore.scoresAfter, { top: 0, bottom: 2 });
+  assert.deepEqual(
+    bottomScore.awards.map((award) => [award.zoneIndex, award.winner, award.points]),
+    [[4, "bottom", 2]],
+  );
+  assert.equal(afterTop.state.zoneScoredThisRound[4], true);
+
+  // Bottom ends their turn; Top opens their own round-2 turn and scores the
+  // top-left zone separately.
+  const afterBottomAgain = act(afterTop.state, { kind: "endTurn" }, config);
+  assert.equal(afterBottomAgain.state.round, 2);
+  assert.equal(afterBottomAgain.state.currentPlayer, "top");
+  assert.equal(afterBottomAgain.state.scores.top, 1);
+  assert.equal(afterBottomAgain.state.scores.bottom, 2);
+  assert.deepEqual(
+    afterBottomAgain.events.map((event) => event.type),
+    ["turnEnded", "turnScored", "turnStarted"],
+  );
+  const topScore = afterBottomAgain.events.find(
+    (event): event is Extract<GameEvent, { type: "turnScored" }> =>
+      event.type === "turnScored",
+  );
+  assert.ok(topScore);
+  assert.equal(topScore.player, "top");
+  assert.deepEqual(
+    topScore.awards.map((award) => [award.zoneIndex, award.winner, award.points]),
+    [[0, "top", 1]],
+  );
+
+  // End of round 2: both scored zones lose 1, an empty zone gains another 1,
+  // and Bottom starts round 3 by scoring the now value-1 center zone.
+  const afterRoundTwo = act(afterBottomAgain.state, { kind: "endTurn" }, config);
+  assert.equal(afterRoundTwo.state.round, 3);
+  assert.equal(afterRoundTwo.state.currentPlayer, "bottom");
+  assert.equal(afterRoundTwo.state.scores.bottom, 3);
+  assert.equal(afterRoundTwo.state.scores.top, 1);
+  assert.equal(getZoneValue(afterRoundTwo.state, 4, config), 1);
+  assert.equal(getZoneValue(afterRoundTwo.state, 0, config), 0);
+  assert.equal(getZoneValue(afterRoundTwo.state, 1, config), 2);
+  assert.equal(afterRoundTwo.state.zoneScoredThisRound[0], false);
+  assert.equal(afterRoundTwo.state.zoneScoredThisRound[4], true);
+});
+
+test("a zone scored by both players in one round loses only 1 value at round end", () => {
+  const { config, state } = scenario({
+    editConfig: (cfg) => {
+      cfg.zones.values = [
+        [0, 0, 0],
+        [0, 3, 0],
+        [0, 0, 0],
+      ];
+    },
+    pawns: [
+      pawn("b", "bottom", 2, 2, 3),
+      pawn("t", "top", 2, 3, 2),
+    ],
+    current: "bottom",
+  });
+  // Round 1 passes with no turn-start scoring.
+  const afterBottom = act(state, { kind: "endTurn" }, config);
+  const afterTop = act(afterBottom.state, { kind: "endTurn" }, config);
+  assert.equal(afterTop.state.round, 2);
+  assert.equal(afterTop.state.scores.bottom, 3);
+  assert.equal(afterTop.state.scores.top, 0);
+
+  // Bottom scores the center zone, then leaves it. Top takes control and scores
+  // the same zone during the same round.
+  const movedOut = act(
+    afterTop.state,
+    { kind: "move", pawnId: "b", to: { row: 4, col: 4 } },
+    config,
+  );
+  const topTurn = act(movedOut.state, { kind: "endTurn" }, config);
+  assert.equal(topTurn.state.currentPlayer, "top");
+  assert.equal(topTurn.state.scores.bottom, 3);
+  assert.equal(topTurn.state.scores.top, 3);
+  assert.equal(getZoneValue(topTurn.state, 4, config), 3);
+
+  // Ending round 2 drops the twice-scored zone by only 1. The round-3 opening
+  // player does not control it; Top scores its new value 2 at their turn start.
+  const afterRoundTwo = act(topTurn.state, { kind: "endTurn" }, config);
+  assert.equal(afterRoundTwo.state.round, 3);
+  assert.equal(getZoneValue(afterRoundTwo.state, 4, config), 2);
+  assert.equal(afterRoundTwo.state.scores.top, 3);
+  const toTopTurn = act(afterRoundTwo.state, { kind: "endTurn" }, config);
+  assert.equal(toTopTurn.state.currentPlayer, "top");
+  assert.equal(toTopTurn.state.scores.top, 5);
+});
+
+test("a custom Top starter scores first at the start of round 2", () => {
+  const { config, state } = scenario({
+    editConfig: (cfg) => {
+      cfg.startingPlayer = "top";
+      cfg.zones.values = [
+        [1, 0, 0],
+        [0, 0, 0],
+        [0, 0, 0],
+      ];
+    },
+    pawns: [
+      pawn("t", "top", 0, 0, 1),
+      pawn("b", "bottom", 2, 2, 1),
+    ],
+    current: "top",
+  });
+  assert.equal(state.currentPlayer, "top");
+  assert.equal(state.round, 1);
+  const afterTop = act(state, { kind: "endTurn" }, config);
+  assert.equal(afterTop.state.currentPlayer, "bottom");
+  assert.equal(afterTop.state.scores.top, 0);
+  const afterBottom = act(afterTop.state, { kind: "endTurn" }, config);
+  assert.equal(afterBottom.state.round, 2);
+  assert.equal(afterBottom.state.currentPlayer, "top");
+  assert.equal(afterBottom.state.scores.top, 1);
+  assert.equal(afterBottom.state.scores.bottom, 0);
+  assert.ok(
+    afterBottom.events.some(
+      (event) => event.type === "turnScored" && event.player === "top" && event.round === 2,
+    ),
+  );
 });
 
 test("destroying the last enemy pawn wins immediately and raising a kill bonus", () => {
@@ -952,7 +1097,7 @@ test("destroying the last enemy pawn wins immediately and raising a kill bonus",
   assert.equal(getZoneChargeTotals(result.state, getZoneIndexAt(1, 1, config), config).top, 0);
 });
 
-test("reaching the win score at end of round ends the game", () => {
+test("reaching the win score at the start of a turn ends the game", () => {
   const { config, state } = scenario({
     editConfig: (cfg) => {
       cfg.zones.winScore = 2;
@@ -968,7 +1113,43 @@ test("reaching the win score at end of round ends the game", () => {
   const afterBottom = act(state, { kind: "endTurn" }, config);
   const afterTop = act(afterBottom.state, { kind: "endTurn" }, config);
   assert.equal(afterTop.state.winner, "bottom");
+  assert.equal(afterTop.state.scores.bottom, 2);
   assert.ok(afterTop.events.some((event) => event.type === "gameOver" && event.winner === "bottom"));
+  assert.ok(
+    afterTop.events.some(
+      (event) => event.type === "turnScored" && event.player === "bottom" && event.round === 2,
+    ),
+  );
+  assert.equal(afterTop.events.some((event) => event.type === "turnStarted"), false);
+});
+
+test("the second player can win from their own start-of-turn scoring", () => {
+  const { config, state } = scenario({
+    editConfig: (cfg) => {
+      cfg.zones.winScore = 2;
+      cfg.zones.values = [
+        [2, 0, 0],
+        [0, 0, 0],
+        [0, 0, 0],
+      ];
+    },
+    pawns: [pawn("b", "bottom", 2, 2, 1), pawn("t", "top", 0, 0, 1)],
+    current: "bottom",
+  });
+  // Round 1: Bottom ends, Top plays without scoring yet, then Bottom opens
+  // round 2 without scoring. Top then opens their round-2 turn and wins.
+  const afterBottom = act(state, { kind: "endTurn" }, config);
+  assert.equal(afterBottom.state.currentPlayer, "top");
+  assert.equal(afterBottom.state.scores.top, 0);
+  const afterTop = act(afterBottom.state, { kind: "endTurn" }, config);
+  assert.equal(afterTop.state.round, 2);
+  assert.equal(afterTop.state.currentPlayer, "bottom");
+  assert.equal(afterTop.state.winner, null);
+  const topTurn = act(afterTop.state, { kind: "endTurn" }, config);
+  assert.equal(topTurn.state.currentPlayer, "top");
+  assert.equal(topTurn.state.winner, "top");
+  assert.equal(topTurn.state.scores.top, 2);
+  assert.ok(topTurn.events.some((event) => event.type === "gameOver" && event.winner === "top"));
 });
 
 // ── AP stacks in initial state if Top starts ────────────────────────────────

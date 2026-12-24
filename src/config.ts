@@ -179,10 +179,10 @@ export const AI_CONFIG: {
   weights: EvalWeights;
 } = {
   label: "Computer",
-  maxDepth: 6,
-  timeBudgetMs: 900,
+  maxDepth: 4,
+  timeBudgetMs: 5000,
   moveDelayMs: 550,
-  temperature: 0,
+  temperature: 100,
   weights: {
 	  "charge": 216.17232028699246,
 	  "pawn": 137.22253068890183,
